@@ -468,6 +468,18 @@ private:
     std::unique_ptr<class OpusCodec> m_opusTxCodec; // lazy-init on first TX with Opus
     QByteArray    m_opusTxAccumulator;  // accumulate stereo samples for Opus frame
     QVector<QByteArray> m_opusTxQueue;  // pacing queue for even 10ms packet delivery
+    // Radio-native DAX TX pacing (dax=1 route): packets are released on a
+    // 24 kHz schedule after a short prebuffer instead of as the bridge
+    // delivers them.  Touched only on the audio thread (feedDaxTxAudio and
+    // m_daxTxPaceTimer).
+    void paceDaxTx();
+    QVector<QByteArray> m_daxTxQueue;
+    QTimer*       m_daxTxPaceTimer{nullptr};
+    QElapsedTimer m_daxTxClock;
+    qint64        m_daxTxSent{0};
+    bool          m_daxTxPrimed{false};
+    quint64       m_daxTxUnderruns{0};
+    quint64       m_daxTxDropped{0};
     QTimer*       m_opusTxPaceTimer{nullptr};
 
     // Client-side PC mic metering (accumulated over ~50ms window)

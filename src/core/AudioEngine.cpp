@@ -155,6 +155,19 @@ AudioEngine::AudioEngine(QObject* parent)
     });
     m_opusTxPaceTimer->start();
 
+    // DAX TX pacing (radio-native route).  The bridge hands audio over in
+    // bursts - its reader runs on a GUI-thread timer - and those packets
+    // used to go straight to the radio, whose small DAX TX buffer then
+    // ran dry between bursts and inserted whole packets of silence
+    // (measured on a FLEX-6700 / fw 4.1.5: +5.3/+10.7/+21.3 ms steps in
+    // the transmitted audio, fatal to OFDM data frames).  Packets are now
+    // released against a 24 kHz clock after a short prebuffer.
+    m_daxTxPaceTimer = new QTimer(this);
+    m_daxTxPaceTimer->setTimerType(Qt::PreciseTimer);
+    m_daxTxPaceTimer->setInterval(2);
+    connect(m_daxTxPaceTimer, &QTimer::timeout, this, &AudioEngine::paceDaxTx);
+    m_daxTxPaceTimer->start();
+
     // RX pacing timer -- drains m_rxBuffer into QAudioSink at regular intervals.
     // Includes latency management: caps buffer at ~200ms to prevent unbounded
     // growth when network packets arrive in bursts (common on Windows WASAPI
@@ -3177,8 +3190,50 @@ void AudioEngine::feedDaxTxAudio(const QByteArray& inPcm)
                     m_txFloatAccumulator.constData(), payloadBytes);
 
         m_txPacketCount = (m_txPacketCount + 1) & 0xF;
-        emit txPacketReady(pkt);
+        // Queued, not sent: paceDaxTx() releases packets on the sample clock.
+        constexpr int kMaxQueuedPackets = 64;  // ~341 ms
+        m_daxTxQueue.append(pkt);
+        if (m_daxTxQueue.size() > kMaxQueuedPackets) {
+            m_daxTxQueue.removeFirst();
+            if ((++m_daxTxDropped % 50) == 1) {
+                qCWarning(lcDax) << "AudioEngine: DAX TX queue overflow, dropped"
+                                 << m_daxTxDropped << "packet(s) so far";
+            }
+        }
         m_txFloatAccumulator.remove(0, MONO_BYTES_PER_PKT);
+    }
+}
+
+void AudioEngine::paceDaxTx()
+{
+    // 128 mono samples per packet at 24 kHz = 5.333 ms.
+    constexpr qint64 kSamplesPerPacket = TX_SAMPLES_PER_PACKET;
+    constexpr qint64 kRate = 24000;
+    // Prebuffer before the first send of a stream: absorbs the bridge's
+    // delivery bursts and the network's jitter so the radio never starves.
+    constexpr int kPrebufferPackets = 10;  // ~53 ms
+
+    if (!m_daxTxPrimed) {
+        if (m_daxTxQueue.size() < kPrebufferPackets) {
+            return;
+        }
+        m_daxTxPrimed = true;
+        m_daxTxSent = 0;
+        m_daxTxClock.start();
+    }
+
+    // Packets due since the stream (re)started, one sent immediately.
+    const qint64 due =
+        1 + m_daxTxClock.nsecsElapsed() * kRate / (kSamplesPerPacket * 1000000000LL);
+    while (m_daxTxSent < due && !m_daxTxQueue.isEmpty()) {
+        emit txPacketReady(m_daxTxQueue.takeFirst());
+        ++m_daxTxSent;
+    }
+    // Source ran dry (the app stopped playing, or the bridge stalled):
+    // go quiet and re-prime, so the next audio starts with a full cushion.
+    if (m_daxTxQueue.isEmpty() && m_daxTxSent < due) {
+        m_daxTxPrimed = false;
+        ++m_daxTxUnderruns;
     }
 }
 
