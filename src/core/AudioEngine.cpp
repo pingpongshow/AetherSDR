@@ -3209,12 +3209,16 @@ void AudioEngine::paceDaxTx()
     // 128 mono samples per packet at 24 kHz = 5.333 ms.
     constexpr qint64 kSamplesPerPacket = TX_SAMPLES_PER_PACKET;
     constexpr qint64 kRate = 24000;
-    // Prebuffer before the first send of a stream: absorbs the bridge's
-    // delivery bursts and the network's jitter so the radio never starves.
-    constexpr int kPrebufferPackets = 10;  // ~53 ms
+    // Cushion, in packets, kept IN THE RADIO: the first kLeadPackets of a
+    // stream are sent at once, then packets go out on the sample clock, so
+    // the radio's DAX TX buffer runs ~53 ms ahead of its modulator. Holding
+    // the cushion on this side (first attempt) smoothed the bridge's
+    // bursts but left the radio's own tiny buffer exposed to network
+    // delay: the 5.33 ms silence steps persisted at the same rate.
+    constexpr qint64 kLeadPackets = 10;  // ~53 ms
 
     if (!m_daxTxPrimed) {
-        if (m_daxTxQueue.size() < kPrebufferPackets) {
+        if (m_daxTxQueue.size() < kLeadPackets) {
             return;
         }
         m_daxTxPrimed = true;
@@ -3222,16 +3226,16 @@ void AudioEngine::paceDaxTx()
         m_daxTxClock.start();
     }
 
-    // Packets due since the stream (re)started, one sent immediately.
-    const qint64 due =
-        1 + m_daxTxClock.nsecsElapsed() * kRate / (kSamplesPerPacket * 1000000000LL);
+    // Packets the radio should hold by now: the lead plus real time.
+    const qint64 due = kLeadPackets +
+        m_daxTxClock.nsecsElapsed() * kRate / (kSamplesPerPacket * 1000000000LL);
     while (m_daxTxSent < due && !m_daxTxQueue.isEmpty()) {
         emit txPacketReady(m_daxTxQueue.takeFirst());
         ++m_daxTxSent;
     }
-    // Source ran dry (the app stopped playing, or the bridge stalled):
-    // go quiet and re-prime, so the next audio starts with a full cushion.
-    if (m_daxTxQueue.isEmpty() && m_daxTxSent < due) {
+    // Fell behind real time by the whole lead (the source stopped or the
+    // bridge stalled): the radio's cushion is gone, so re-prime.
+    if (m_daxTxQueue.isEmpty() && m_daxTxSent < due - kLeadPackets) {
         m_daxTxPrimed = false;
         ++m_daxTxUnderruns;
     }
