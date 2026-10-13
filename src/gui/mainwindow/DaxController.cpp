@@ -91,17 +91,14 @@ void DaxController::wireTxModeForSlice(SliceModel* s)
     // Update m_daxTxMode when TX slice or its mode changes.
     // Digital modes (DIGU/DIGL/RTTY) use DAX bridge; voice modes use mic.
     auto updateDaxTxMode = [this]() {
-        bool isDigital = false;
         int txSliceId = -1;
         for (auto* sl : m_mw.m_radioModel.slices()) {
             if (sl->isTxSlice()) {
                 txSliceId = sl->sliceId();
-                const QString& m = sl->mode();
-                isDigital = (m == "DIGU" || m == "DIGL" || m == "RTTY"
-                          || m == "DFM"  || m == "NFM");
                 break;
             }
         }
+        const bool isDigital = txSliceUsesDax();
         m_mw.m_audio->setDaxTxMode(isDigital);
 
         // Auto-toggle radio-side DAX flag on mode change (#534).
@@ -115,6 +112,18 @@ void DaxController::wireTxModeForSlice(SliceModel* s)
     connect(s, &SliceModel::modeChanged, this, updateDaxTxMode);
     connect(s, &SliceModel::txSliceChanged, this, updateDaxTxMode);
     updateDaxTxMode();  // set initial state from current TX slice mode
+}
+
+bool DaxController::txSliceUsesDax() const
+{
+    for (auto* sl : m_mw.m_radioModel.slices()) {
+        if (sl->isTxSlice()) {
+            const QString& m = sl->mode();
+            return m == "DIGU" || m == "DIGL" || m == "RTTY"
+                || m == "DFM"  || m == "NFM";
+        }
+    }
+    return false;
 }
 
 bool DaxController::isDaxBridgeRunning() const
@@ -347,6 +356,13 @@ bool DaxController::startDax()
     // mode overrides this to the low-latency route via setRadeMode()
     // when the user enters RADE — see AudioEngine::setRadeMode().
     m_mw.m_audio->setDaxTxUseRadioRoute(true);
+    // stopDax() clears DAX TX mode, and updateDaxTxMode() only runs on a TX
+    // slice/mode change - so after any DAX restart (enable toggle, backend
+    // or device-mapping change) the bridge delivered audio that the
+    // txAudioReady handler above silently dropped: the radio keyed in DIGU
+    // with no modulation until the operator changed mode and back.
+    // Re-derive it from the current TX slice.
+    m_mw.m_audio->setDaxTxMode(txSliceUsesDax());
     m_mw.m_radioModel.sendCommand("transmit set mic_selection=PC");
     // Don't force dax=1 here — radio-side DAX flag follows mode changes
     // via updateDaxTxMode(). Bridge up ≠ DAX TX active. (#534)

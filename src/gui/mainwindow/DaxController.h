@@ -33,6 +33,10 @@ public:
 private:
     MainWindow& m_mw;
 
+    // True when the TX slice is in a mode whose TX audio comes from DAX
+    // (DIGU/DIGL/RTTY/DFM/NFM).
+    bool txSliceUsesDax() const;
+
 #if defined(HAVE_DAX_BRIDGE)
     DaxBridge* m_daxBridge{nullptr};
     QString m_savedMicSelection;  // restore on stopDax

@@ -35,11 +35,13 @@ constexpr int kSinkBufferMs = 20;
 constexpr int kSourceBufferMs = 20;
 #endif
 
-// TX low-latency guard — same thresholds as the macOS shared-memory TX path
-// (VirtualAudioBridge::readTxAudio): if more than ~32 ms is queued, skip to
-// the newest ~10.7 ms so TX never lags the modem's PTT.
-constexpr int kTxMaxBacklogMs = 32;
-constexpr int kTxKeepBacklogUs = 10700;
+// TX stall guard — same thresholds as the macOS shared-memory TX path
+// (VirtualAudioBridge::readTxAudio): only a backlog far beyond normal
+// device-pull jitter is stale enough to drop.  At 32 ms this fired on
+// nearly every read (Qt 6.9 CoreAudio pulls ~43 ms at a time, see below),
+// cutting audio out of every data-mode transmission.
+constexpr int kTxMaxBacklogMs = 250;
+constexpr int kTxKeepBacklogUs = 40000;
 // Emit TX in 128-frame (5.3 ms @ 24 kHz) chunks, matching the shm poller.
 constexpr int kTxChunkFrames = 128;
 
@@ -627,6 +629,8 @@ void DeviceMappedDax::readTx()
         skip = frames - keep;
         tx->skippedFrames += static_cast<uint64_t>(skip);
         frames = keep;
+        qCWarning(lcDax) << "DeviceMappedDax: TX reader stalled, dropped"
+                         << skip << "frames of stale DAX TX audio";
     }
 
     const char* raw = tx->pending.constData() + static_cast<qsizetype>(skip) * bpf;

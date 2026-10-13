@@ -291,6 +291,9 @@ bool VirtualAudioBridge::openSharedMemory()
     // Use a short interval and fixed-size reads so TX stays close to real-time.
     m_txPollTimer = new QTimer(this);
     m_txPollTimer->setInterval(2);
+    // Coarse timers are coalesced by macOS when the app is not frontmost
+    // (observed 40+ ms ticks during DAX TX); ask for the precise kind.
+    m_txPollTimer->setTimerType(Qt::PreciseTimer);
     connect(m_txPollTimer, &QTimer::timeout, this, [this]() {
         static int pollNum = 0;
         ++pollNum;
@@ -304,9 +307,14 @@ bool VirtualAudioBridge::openSharedMemory()
                      << "avail=" << (wp - rp) << "active=" << m_txBlock->active;
         }
 
-        // Drain multiple small chunks each tick to avoid stale backlog.
-        constexpr int FRAMES_PER_READ = 128;   // ~5.3ms @ 24kHz
-        constexpr int MAX_CHUNKS_PER_TICK = 8; // keep UI responsive under load
+        // Drain EVERYTHING available each tick, in small chunks.  A per-tick
+        // cap (formerly 8 x 128 frames = 43 ms) meant any tick interval
+        // above ~43 ms consumed audio slower than the device produced it:
+        // the backlog grew until the stall guard in readTxAudio() dropped
+        // it, every few hundred ms, in the middle of the transmission.
+        // The bound below (~1.4 s) only stops a pathological loop.
+        constexpr int FRAMES_PER_READ = 128;     // ~5.3ms @ 24kHz
+        constexpr int MAX_CHUNKS_PER_TICK = 256;
         for (int i = 0; i < MAX_CHUNKS_PER_TICK; ++i) {
             QByteArray audio = readTxAudio(FRAMES_PER_READ);
             if (audio.isEmpty()) break;
@@ -531,13 +539,22 @@ QByteArray VirtualAudioBridge::readTxAudio(int maxFrames)
         available = wp - rp;
     }
 
-    // Low-latency guard: if backlog grows, skip stale audio and keep only
-    // a small recent window near the writer head.
-    constexpr uint32_t TARGET_BACKLOG_SAMPLES = 256 * 2; // 256 frames ≈ 10.7ms
-    constexpr uint32_t MAX_BACKLOG_SAMPLES = 768 * 2;    // 768 frames ≈ 32ms
+    // Stall guard: if the reader fell far behind (the poll timer runs on
+    // the GUI thread), drop the stale backlog once and resume near the
+    // writer head.  The bound must sit well above ordinary timer jitter:
+    // at 32 ms every waterfall repaint that delayed the 2 ms poll cut
+    // audio out of the middle of a transmission - harmless for a tone,
+    // fatal for OFDM/PSK data (each cut is a timing jump the receiver
+    // cannot follow).  The reader drains everything available every tick,
+    // so latency does not accumulate below this bound.
+    constexpr uint32_t TARGET_BACKLOG_SAMPLES = 960 * 2;   // 960 frames = 40 ms
+    constexpr uint32_t MAX_BACKLOG_SAMPLES = 6000 * 2;     // 6000 frames = 250 ms
     if (available > MAX_BACKLOG_SAMPLES) {
+        const uint32_t dropped = (available - TARGET_BACKLOG_SAMPLES) / 2;
         rp = wp - TARGET_BACKLOG_SAMPLES;
         available = wp - rp;
+        qCWarning(lcDax) << "VirtualAudioBridge: TX reader stalled, dropped"
+                         << dropped << "frames of stale DAX TX audio";
     }
 
     uint32_t totalSamples = available;
