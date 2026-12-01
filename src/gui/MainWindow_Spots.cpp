@@ -16,6 +16,16 @@
 #include "models/TransmitModel.h"
 #include "core/N1MMSpotParser.h"
 #include "core/SpotCommandPolicy.h"
+// ── Fork: G3 (digital-mode reporting, WSJT-X UDP server, scanner) ──
+#include "core/AudioEngine.h"
+#include "core/DigitalModeReporting.h"
+#include "core/DxccWorkedStatus.h"
+#include "core/PcmFrame.h"
+#include "core/WeakSignalNativeDecoder.h"
+#include "core/WsjtxUdpServer.h"
+#include "ScannerPanel.h"
+#include "WsjtxPanel.h"
+// ── end Fork: G3 ──
 #ifdef HAVE_MQTT
 #include "MqttApplet.h"
 #include "core/MqttAntennaAlias.h"
@@ -81,6 +91,24 @@ void MainWindow::wireSpotSubsystem()
 #ifdef HAVE_WEBSOCKETS
     m_freedvClient = new FreeDvClient;
 #endif
+    // ── Fork: digital-mode reception reports + native weak-signal decoder ──
+    // Main thread (Qt parent ownership). The decoder taps RadioModel's
+    // normalized RX bus, converted to the fixed 24 kHz stereo float32 it
+    // expects; the conversion is skipped unless the decoder is listening.
+    m_digitalSpotClient = new DigitalModeSpotClient(this);
+    m_pskReporterUploader = new PskReporterUploader(this);
+    m_weakSignalDecoder = new WeakSignalNativeDecoder(this);
+    connect(&m_radioModel, &RadioModel::rxDemodAudioReady,
+            m_weakSignalDecoder, [decoder = m_weakSignalDecoder](const PcmFrame& frame) {
+        if (!decoder->isListening()) {
+            return;
+        }
+        const QByteArray pcm = frame.legacyStereo24();
+        if (!pcm.isEmpty()) {
+            decoder->feedAudio(pcm);
+        }
+    });
+    // ── end Fork ──
 #ifdef HAVE_MQTT
     m_mqttClient = new MqttClient(this);
     m_appletPanel->mqttApplet()->setMqttClient(m_mqttClient);
@@ -507,6 +535,8 @@ void MainWindow::wireSpotSubsystem()
         m_radioModel.queueSpot({SpotAction::Add, spot.dxCall, source, spot.spotterCall,
                                 spot.comment, spotColor, spot.freqMhz, lifetimeSec});
     };
+    // ── Fork: expose the queue to submitSpot() (CW skimmer and other local sources) ──
+    m_forkQueueSpot = queueSpotCmd;
 
     // Flush batch: send queued spot commands to radio (1/sec)
     auto* spotCmdTimer = new QTimer(this);
@@ -751,6 +781,12 @@ void MainWindow::wireSpotSubsystem()
         queueSpotCmd(spot, "RBN");
     });
 
+    // ── Fork: digital-mode decodes (RTTY/PSK/FT8-native…) as spots ──
+    connect(m_digitalSpotClient, &DigitalModeSpotClient::spotReceived,
+            this, [queueSpotCmd](const DxSpot& spot) {
+        queueSpotCmd(spot, spot.source);
+    });
+
     connect(m_wsjtxClient, &WsjtxClient::spotReceived,
             this, [this, isDuplicateSpot, spotLifetimeSeconds, addPassiveSpotToModel](const DxSpot& spot) {
         // Decoded-station spots and the Rx/Tx frequency overlay (#4526) share
@@ -910,7 +946,130 @@ void MainWindow::wireSpotSubsystem()
             }
         });
     });
+
+    // ── Fork: WSJT-X / JTDX UDP message server ──
+    wireForkWsjtxServer();
 }
+
+// ── Fork: G3 (ported from the fork's SpotController / MemoryController) ─────
+
+void MainWindow::submitSpot(const DxSpot& spot, const QString& source)
+{
+    if (m_forkQueueSpot) {
+        m_forkQueueSpot(spot, source);
+    }
+}
+
+void MainWindow::submitDigitalReceptionReport(const AetherSDR::ReceptionReport& report)
+{
+    if (!m_digitalSpotClient && !m_pskReporterUploader) {
+        return;
+    }
+
+    auto& settings = AppSettings::instance();
+    ReceptionReport adjusted = report;
+    adjusted.mode = reporterModeName(report.mode);
+    const QString lifetimeKey = settings.contains(QStringLiteral("DigitalSpotLifetime"))
+        ? QStringLiteral("DigitalSpotLifetime") : QStringLiteral("WsjtxSpotLifetime");
+    adjusted.lifetimeSec = std::max(30, settings.value(lifetimeKey, 120).toInt());
+
+    const bool spotEnabled =
+        settings.value(spotEnabledSettingKey(adjusted.mode), QStringLiteral("False")).toString()
+        == QStringLiteral("True");
+    const bool reporterEnabled =
+        settings.value(reporterEnabledSettingKey(adjusted.mode), QStringLiteral("False")).toString()
+        == QStringLiteral("True");
+
+    if (spotEnabled && m_digitalSpotClient) {
+        m_digitalSpotClient->submitReport(adjusted);
+    }
+    if (reporterEnabled && m_pskReporterUploader) {
+        m_pskReporterUploader->submitReport(adjusted);
+    }
+}
+
+// The fork's WSJT-X message server. Opt-in (WsjtxUdpEnabled, default off) and
+// independent of upstream's WsjtxClient listener above: it uses its own
+// settings keys, its own client-side SpotModel id range
+// (WsjtxUdpServer::kSpotIdBase…) and can send Reply/Highlight back to WSJT-X.
+// It never keys the radio; any transmission is WSJT-X's own decision.
+void MainWindow::wireForkWsjtxServer()
+{
+    m_wsjtxUdpServer = new WsjtxUdpServer(this);
+    // Client-side only (like TCI spots): the radio never sees these.
+    connect(m_wsjtxUdpServer, &WsjtxUdpServer::spotUpsert, this,
+            [this](int spotId, const QMap<QString, QString>& kvs) {
+        m_radioModel.spotModel().applySpotStatus(spotId, kvs);
+    });
+    connect(m_wsjtxUdpServer, &WsjtxUdpServer::spotRemove, this, [this](int spotId) {
+        m_radioModel.spotModel().removeSpot(spotId);
+    });
+    // Optional: colour needed calls inside WSJT-X's Band Activity window.
+    connect(m_wsjtxUdpServer, &WsjtxUdpServer::decodeReceived, this,
+            [this](const WsjtxDecodeEvent& ev) {
+        if (!m_dxccProvider.isEnabled() || !ev.decode.isNew || ev.parsed.deCall.isEmpty()
+            || AppSettings::instance().value("WsjtxHighlightDxcc", "False").toString() != "True") {
+            return;
+        }
+        const double mhz = static_cast<double>(ev.rfFrequencyHz) / 1e6;
+        const DxccStatus st = m_dxccProvider.statusForSpot(ev.parsed.deCall, mhz, ev.modeName);
+        if (st == DxccStatus::NewDxcc || st == DxccStatus::NewBand || st == DxccStatus::NewMode) {
+            m_wsjtxUdpServer->sendHighlightCallsign(ev.instanceId, ev.parsed.deCall,
+                m_dxccProvider.colorForSpot(ev.parsed.deCall, mhz, ev.modeName),
+                QColor(Qt::black));
+        }
+    });
+    m_wsjtxUdpServer->applySettings();
+}
+
+void MainWindow::showWsjtxPanel()
+{
+    if (!m_wsjtxPanel) {
+        m_wsjtxPanel = new WsjtxPanel(m_wsjtxUdpServer, this);
+        m_wsjtxPanel->setWindowFlag(Qt::Window);
+        m_wsjtxPanel->setAttribute(Qt::WA_DeleteOnClose);
+    }
+    m_wsjtxPanel->show();
+    m_wsjtxPanel->raise();
+    m_wsjtxPanel->activateWindow();
+}
+
+ScannerPanel* MainWindow::scannerPanel() const
+{
+    return m_scannerPanel.data();
+}
+
+void MainWindow::showScannerPanel()
+{
+    if (m_scannerPanel) {
+        m_scannerPanel->show();
+        m_scannerPanel->raise();
+        m_scannerPanel->activateWindow();
+        return;
+    }
+    auto* panel = new ScannerPanel(&m_radioModel, this);
+    panel->setWindowFlag(Qt::Window);
+    panel->setAttribute(Qt::WA_DeleteOnClose);   // close = stop + restore slice
+    panel->setActiveSliceId(m_activeSliceId);
+    // Squelch-open detection input (AudioEngine lives on the audio thread → queued).
+    if (m_audio) {
+        connect(m_audio, &AudioEngine::levelChanged,
+                panel, &ScannerPanel::setRxAudioLevel);
+    }
+    m_scannerPanel = panel;
+    panel->show();
+}
+
+void MainWindow::forkActiveSliceChanged(int sliceId)
+{
+    if (m_scannerPanel) {
+        m_scannerPanel->setActiveSliceId(sliceId);
+    }
+    // The logbook / digital-mode tool consumers are G1's
+    // forkActiveSliceChanged(SliceModel*) overload (MainWindow_ForkTools.cpp).
+}
+
+// ── end Fork: G3 ────────────────────────────────────────────────────────────
 
 void MainWindow::readReceiverSlice(RadioAgentClient* client, const QString& label,
                                    const QHostAddress& radio, std::function<void()> done)

@@ -7,6 +7,9 @@
 #include <atomic>
 #include <algorithm>
 #include <cstdint>
+#include <memory>
+
+#include <QString>
 
 class QTimer;
 
@@ -21,24 +24,67 @@ struct DaxShmBlock {
     uint32_t sampleRate{24000};
     uint32_t channels{2};           // stereo
     uint32_t active{0};             // 1 = AetherSDR is feeding data
+    // reserved[0]: reader protocol, written by the HAL plug-in on RX segments.
+    //   0 = legacy single reader that consumes through readPos
+    //   1 = per-client cursors (one per CoreAudio client, so two apps can
+    //       share a DAX channel); readPos is then only our resync marker
     uint32_t reserved[3]{};
+    static constexpr uint32_t kReaderProtocolClientCursors = 1;
     // Ring buffer: 2 seconds @ 24kHz stereo = 96000 float samples
     static constexpr uint32_t RING_SIZE = 24000 * 2 * 2;
     float ringBuffer[RING_SIZE]{};
 };
 
-// Bridge between AetherSDR and the HAL plugin via POSIX shared memory.
-// Creates 8 RX shared memory segments (/aethersdr-dax-1 through /aethersdr-dax-8)
-// for DAX audio from radio to apps, plus 1 TX segment (/aethersdr-dax-tx)
-// for audio from apps to radio.
+class DeviceMappedDax;
+class PipeWireAudioBridge;
+
+// Platform DAX audio bridge.
+//
+// Two backends, chosen from AppSettings "DaxBackend" when constructed:
+//
+//  Native        macOS: POSIX shared memory → bundled CoreAudio HAL plug-in.
+//                  Creates up to 8 RX segments (/aethersdr-dax-1 … -8) for
+//                  radio → apps and 1 TX segment (/aethersdr-dax-tx) for
+//                  apps → radio.
+//                Linux (HAVE_PIPEWIRE): delegates to PipeWireAudioBridge.
+//                Windows: not available (no signed WDM driver).
+//  DeviceMapped  DeviceMappedDax: DAX RX 1–4 played to user-selected output
+//                  devices, DAX TX captured from a user-selected input device
+//                  (VB-Cable, VAC, Voicemeeter, BlackHole, Loopback …).
+//
+// Default: Native where it exists, DeviceMapped elsewhere.
+//
+// Public API and data formats are the same for every backend:
+//   feedDaxAudio(): float32 stereo interleaved, 24 kHz
+//   txAudioReady(): float32 stereo interleaved, 24 kHz, stamped with the TX
+//                   context last set through setTxContext()
 class VirtualAudioBridge : public QObject {
     Q_OBJECT
 
 public:
     static constexpr int NUM_CHANNELS = 8;
 
-    explicit VirtualAudioBridge(QObject* parent = nullptr);
+    enum class Backend { Native, DeviceMapped };
+
+    // AppSettings key and values: DaxBackend = "Native" | "DeviceMapped".
+    static QString backendSettingKey() { return QStringLiteral("DaxBackend"); }
+    static QString backendName(Backend b);
+    static Backend backendFromName(const QString& name, Backend fallback);
+    static bool nativeBackendAvailable();
+    static Backend defaultBackend();
+    // Backend the next bridge will use (setting, else platform default;
+    // Native is coerced to DeviceMapped where it is unavailable).
+    static Backend configuredBackend();
+
+    explicit VirtualAudioBridge(QObject* parent = nullptr);   // configuredBackend()
+    VirtualAudioBridge(Backend backend, QObject* parent);
     ~VirtualAudioBridge() override;
+
+    Backend backend() const { return m_backend; }
+    // Human-readable reason the last open() failed or partially failed.
+    QString lastError() const { return m_lastError; }
+    // Non-null only for the DeviceMapped backend while open.
+    DeviceMappedDax* deviceMapped() const { return m_mapped.get(); }
 
     // activeChannels = how many RX shm segments to actually open (the radio's
     // slice capacity, RadioModel::maxSlices()). Clamped to [1, NUM_CHANNELS].
@@ -53,16 +99,13 @@ public:
 
     // DAX output gain (0.0–1.0). Default 0.25 (≈ -12 dB) to avoid
     // overloading digital-mode software like WSJT-X.
-    void setGain(float g) { m_gain = std::clamp(g, 0.0f, 1.0f); }
-    void setChannelGain(int channel, float g) {
-        if (channel >= 1 && channel <= NUM_CHANNELS)
-            m_channelGain[channel - 1].store(std::clamp(g, 0.0f, 1.0f),
-                                             std::memory_order_relaxed);
-    }
-    void setTxGain(float g) { m_txGain = std::clamp(g, 0.0f, 1.0f); }
+    void setGain(float g);
+    void setChannelGain(int channel, float g);
+    void setTxGain(float g);
     float gain() const { return m_gain; }
 
-    // Read TX audio from shared memory (apps → radio).
+    // Read TX audio from shared memory (apps → radio).  macOS Native only;
+    // other backends push TX through txAudioReady and return empty here.
     // Returns float32 stereo PCM, or empty if no data available.
     QByteArray readTxAudio(int maxFrames = 480);
     void setTxContext(const TxCoordinator::Context& context);
@@ -76,12 +119,31 @@ public slots:
     void setTransmitting(bool tx);
     void resetRxChannel(int channel);
 
+    // DeviceMapped: re-read DaxRxDevice1..4 / DaxTxDevice and reopen the
+    // devices that changed.  No-op for the Native backend.
+    void reloadDeviceMapping();
+
 signals:
     void txAudioReady(const QByteArray& pcm, const AetherSDR::TxCoordinator::Context& context);
     void daxRxLevel(int channel, float rms);
     void daxTxLevel(float rms);
 
 private:
+    bool openSharedMemory(int activeChannels, bool receiveOnly);   // macOS Native
+    bool openDelegate(int activeChannels, bool receiveOnly);       // DeviceMapped, or Linux Native
+    void closeSharedMemory();
+    void setSharedMemoryTxContext(const TxCoordinator::Context& context);
+
+    Backend m_backend{Backend::Native};
+    QString m_lastError;
+    // Delegates. Set before m_open goes true and cleared after it goes false,
+    // so the feedDaxAudio fast path (which may run on PanadapterStream's
+    // network thread) only dereferences them while the bridge is open.
+    std::unique_ptr<DeviceMappedDax> m_mapped;
+    // Linux Native delegate.  Declared unconditionally (Qt parent-owned raw
+    // pointer) so the class layout never depends on HAVE_PIPEWIRE.
+    PipeWireAudioBridge* m_pipewire{nullptr};
+
     struct RxTimingStats {
         QElapsedTimer windowElapsed;
         uint64_t writtenSamples{0};
@@ -123,6 +185,7 @@ private:
     std::atomic_bool m_transmitting{false};
     QTimer*  m_silenceTimer{nullptr};
     QElapsedTimer m_silenceElapsed;   // tracks wall-clock time for accurate silence fill
+    qint64   m_silenceFramesWritten{0};  // stereo frames fed since m_silenceElapsed started
 
     // Wall-clock timestamp (ms) of the most recent real DAX RX packet on any
     // channel.  Written lock-free from the audio fast path (feedDaxAudio,

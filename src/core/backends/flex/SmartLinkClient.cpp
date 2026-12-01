@@ -375,6 +375,8 @@ void SmartLinkClient::connectToServer()
     sslConfig.setPeerVerifyMode(QSslSocket::VerifyPeer);
     m_socket.setSslConfiguration(sslConfig);
 
+    // Drop any partial line left from a previous server session.
+    m_readBuffer.clear();
     m_socket.connectToHostEncrypted(SMARTLINK_HOST, SMARTLINK_PORT);
 }
 
@@ -442,6 +444,20 @@ void SmartLinkClient::disconnectRadioClients(const QString& serial, const QList<
                              << handleText << "from radio" << serial;
         m_socket.write(cmd.toUtf8());
     }
+}
+
+bool SmartLinkClient::testConnection(const QString& serial)
+{
+    if (!m_serverConnected || serial.isEmpty()) {
+        return false;
+    }
+    // Matches FlexLib WanServer.SendTestConnection(); the server replies with
+    // "radio test_connection serial=<sn> upnp_tcp_port_working=<bool> ..."
+    // (handled in parseTestResults).
+    const QString cmd = QString("application test_connection serial=%1\n").arg(serial);
+    qCDebug(lcSmartLink) << "SmartLinkClient: requesting test_connection for" << serial;
+    m_socket.write(cmd.toUtf8());
+    return true;
 }
 
 // ── TLS Socket Callbacks ─────────────────────────────────────────────────────
@@ -683,13 +699,17 @@ void SmartLinkClient::parseTestResults(const QString& msg)
              << "fwdUdp:" << kv.value("forward_udp_port_working")
              << "holePunch:" << kv.value("nat_supports_hole_punch");
 
+    // FlexLib uses bool.TryParse (case-insensitive "true"/"True").
+    const auto isTrue = [&kv](const char* key) {
+        return kv.value(QLatin1String(key)).compare(QLatin1String("true"), Qt::CaseInsensitive) == 0;
+    };
     emit testConnectionResult(
         kv.value("serial"),
-        kv.value("upnp_tcp_port_working") == "true",
-        kv.value("upnp_udp_port_working") == "true",
-        kv.value("forward_tcp_port_working") == "true",
-        kv.value("forward_udp_port_working") == "true",
-        kv.value("nat_supports_hole_punch") == "true"
+        isTrue("upnp_tcp_port_working"),
+        isTrue("upnp_udp_port_working"),
+        isTrue("forward_tcp_port_working"),
+        isTrue("forward_udp_port_working"),
+        isTrue("nat_supports_hole_punch")
     );
 }
 

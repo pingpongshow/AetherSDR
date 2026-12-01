@@ -8,6 +8,8 @@
 #include <QHash>
 #include <QByteArray>
 #include <QList>
+#include <QHash>
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <functional>
 #include <optional>
@@ -225,6 +227,9 @@ private:
     void retryInitialStatus();
     bool hasCompletePortStatus(const QString& line, int portId) const;
 
+    // Drop discovered devices whose broadcasts have stopped.
+    void pruneStaleDevices();
+
     // Initialization sequence after TCP connect.
     void runInitSequence();
 
@@ -232,6 +237,8 @@ private:
     QUdpSocket* m_udpSocket{nullptr};
     QList<AgDeviceInfo> m_discoveredDevices;
     QTimer* m_discoveryTimeout{nullptr};  // prune stale devices
+    QElapsedTimer m_discoveryClock;       // monotonic base for last-seen stamps
+    QHash<QString, qint64> m_lastSeenMs;  // serial → m_discoveryClock ms at last broadcast
     QTimer* m_retryTimer{nullptr};        // retry bind if port busy
 
     // TCP connection

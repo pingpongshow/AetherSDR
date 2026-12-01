@@ -73,6 +73,13 @@ struct TransmitDelta {
     std::optional<int>     monGainCw;        // 0..100
     std::optional<int>     monPanCw;         // 0..100
 
+    // ── Fork: voice monitor pan + TX lockout flags (FlexLib Radio.cs
+    //    ParseTransmitStatus; confirmed FLEX-6700 fw 4.1.5) ──
+    std::optional<int>     monPanSb;                  // 0..100
+    std::optional<bool>    txInhibit;                 // "inhibit"
+    std::optional<bool>    txRfPowerChangesAllowed;   // "tx_rf_power_changes_allowed"
+    std::optional<bool>    txFilterChangesAllowed;    // "tx_filter_changes_allowed"
+
     // ── Interlock (unclamped ints; no model emit) ──
     std::optional<int>     accTxDelay;
     std::optional<int>     tx1Delay;

@@ -37,6 +37,7 @@
 #include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QTabWidget>
+#include "core/DigitalModeReporting.h"
 #include <QTableView>
 #include <QHeaderView>
 #include <QSortFilterProxyModel>
@@ -58,6 +59,8 @@
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QTimer>
+
+#include <algorithm>
 #include "core/ThemeManager.h"
 
 namespace AetherSDR {
@@ -567,6 +570,7 @@ DxClusterDialog::DxClusterDialog(DxClusterClient* clusterClient, DxClusterClient
     root->addWidget(makeCanonHeader(QStringLiteral("SpotHub")));
 
     auto* tabs = new QTabWidget(bodyWidget());
+    m_tabs = tabs;
 
     m_wsprFeed = wsprFeed;
     m_ft8Feed = ft8Feed;
@@ -1632,6 +1636,131 @@ void DxClusterDialog::buildWsjtxTab(QTabWidget* tabs)
     layout->addLayout(wsjtxBtnRow);
 
     tabs->addTab(page, "WSJT-X");
+}
+
+// ── Internal digital-mode spots (fork) ──────────────────────────────────────
+// Spots from the in-process FT8/FT4/PSK/RTTY decoders. The client is optional
+// and arrives after construction, so the tab is added when one is supplied and
+// SpotHub is unchanged without it.
+
+void DxClusterDialog::setDigitalSpotClient(DigitalModeSpotClient* client)
+{
+    if (!client || m_digitalSpotClient || !m_tabs) {
+        return;
+    }
+    m_digitalSpotClient = client;
+    m_digitalLogPath = client->logFilePath();
+    buildDigitalSpotTab(m_tabs);
+
+    connect(client, &DigitalModeSpotClient::rawLineReceived, this, [this](const QString& line) {
+        auto* sb = m_digitalConsole->verticalScrollBar();
+        const bool follow = sb->value() >= sb->maximum() - 2;
+        m_digitalConsole->appendPlainText(line);
+        if (follow) {
+            sb->setValue(sb->maximum());
+        }
+    });
+    connect(client, &DigitalModeSpotClient::spotReceived, this, [this](DxSpot spot) {
+        m_spotBatch.append(spot);
+    });
+
+    // Same deferred, tail-only load as the other consoles (#748).
+    QTimer::singleShot(0, this, [this]() {
+        const QStringList lines = tailFile(m_digitalLogPath);
+        if (!lines.isEmpty() && m_digitalConsole) {
+            m_digitalConsole->setPlainText(lines.join('\n'));
+            auto* sb = m_digitalConsole->verticalScrollBar();
+            sb->setValue(sb->maximum());
+        }
+    });
+}
+
+void DxClusterDialog::buildDigitalSpotTab(QTabWidget* tabs)
+{
+    auto* page = new QWidget;
+    auto* layout = new QVBoxLayout(page);
+    layout->setSpacing(8);
+
+    auto& s = AppSettings::instance();
+
+    auto* infoLabel = new QLabel(
+        QStringLiteral("Native digital-mode spots from the in-process FT8/FT4/PSK/RTTY decoders.\n"
+                       "Per-mode Spot and PSK Reporter upload toggles are controlled in each decode window."));
+    infoLabel->setWordWrap(true);
+    AetherSDR::ThemeManager::instance().applyStyleSheet(
+        infoLabel, "QLabel { color: {{color.text.secondary}}; padding: 6px 2px; }");
+    layout->addWidget(infoLabel);
+
+    auto* decodeRow = new QHBoxLayout;
+    auto* consoleLabel = new QLabel("Digital Spot Feed");
+    AetherSDR::ThemeManager::instance().applyStyleSheet(
+        consoleLabel, "QLabel { color: {{color.accent}}; font-weight: bold; }");
+    decodeRow->addWidget(consoleLabel);
+    decodeRow->addStretch();
+
+    auto* lifeLabel = new QLabel("Spot Life:");
+    AetherSDR::ThemeManager::instance().applyStyleSheet(
+        lifeLabel, "QLabel { color: {{color.text.label}}; font-size: 12px; }");
+    decodeRow->addWidget(lifeLabel);
+
+    // Falls back to the WSJT-X lifetime until the operator sets its own.
+    const int digitalLife = s.contains(QStringLiteral("DigitalSpotLifetime"))
+        ? std::max(30, s.value(QStringLiteral("DigitalSpotLifetime"), 120).toInt())
+        : std::max(30, s.value(QStringLiteral("WsjtxSpotLifetime"), 120).toInt());
+    auto* digitalLifeSlider = new GuardedSlider(Qt::Horizontal);
+    digitalLifeSlider->setRange(30, 300);
+    digitalLifeSlider->setValue(digitalLife);
+    digitalLifeSlider->setFixedWidth(120);
+    digitalLifeSlider->setAccessibleName(QStringLiteral("Digital spot lifetime"));
+    decodeRow->addWidget(digitalLifeSlider);
+
+    auto* digitalLifeValue = new QLabel(QString("%1s").arg(digitalLife));
+    digitalLifeValue->setFixedWidth(35);
+    digitalLifeValue->setAlignment(Qt::AlignRight);
+    AetherSDR::ThemeManager::instance().applyStyleSheet(
+        digitalLifeValue, "QLabel { color: {{color.text.secondary}}; font-size: 12px; }");
+    decodeRow->addWidget(digitalLifeValue);
+
+    connect(digitalLifeSlider, &QSlider::valueChanged, this, [digitalLifeValue](int v) {
+        digitalLifeValue->setText(QString("%1s").arg(v));
+        auto& s = AppSettings::instance();
+        s.setValue(QStringLiteral("DigitalSpotLifetime"), v);
+        s.save();
+    });
+    layout->addLayout(decodeRow);
+
+    m_digitalConsole = new QPlainTextEdit;
+    m_digitalConsole->setReadOnly(true);
+    m_digitalConsole->setMaximumBlockCount(2000);
+    layout->addWidget(m_digitalConsole, 1);
+
+    auto* btnRow = new QHBoxLayout;
+    btnRow->addStretch();
+    btnRow->addWidget(makeConsoleClearButton(m_digitalConsole, &m_digitalLogPath, "digitalClearBtn"));
+    layout->addLayout(btnRow);
+
+    // Directly after the WSJT-X tab, where the fork had it.
+    int at = tabs->count();
+    for (int i = 0; i < tabs->count(); ++i) {
+        if (tabs->tabText(i) == QLatin1String("WSJT-X")) {
+            at = i + 1;
+            break;
+        }
+    }
+    tabs->insertTab(at, page, "Digital");
+}
+
+void DxClusterDialog::selectTab(const QString& tabTitle)
+{
+    if (!m_tabs || tabTitle.trimmed().isEmpty()) {
+        return;
+    }
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (m_tabs->tabText(i).compare(tabTitle, Qt::CaseInsensitive) == 0) {
+            m_tabs->setCurrentIndex(i);
+            return;
+        }
+    }
 }
 
 void DxClusterDialog::buildSpotCollectorTab(QTabWidget* tabs)
@@ -3100,6 +3229,12 @@ void DxClusterDialog::buildDisplayTab(QTabWidget* tabs)
             truncateLogFile(m_clusterLogPath);
             truncateLogFile(m_rbnLogPath);
             truncateLogFile(m_wsjtxLogPath);
+            if (!m_digitalLogPath.isEmpty()) {
+                truncateLogFile(m_digitalLogPath);
+            }
+            if (m_digitalConsole) {
+                m_digitalConsole->clear();
+            }
             truncateLogFile(m_potaLogPath);
             truncateLogFile(m_freedvLogPath);
             truncateLogFile(m_n1mmLogPath);

@@ -1,12 +1,20 @@
 #include "VirtualAudioBridge.h"
+#include "DeviceMappedDax.h"
+#include "AppSettings.h"
 #include "LogManager.h"
+#ifdef HAVE_PIPEWIRE
+#include "PipeWireAudioBridge.h"
+#endif
 
 #include <QDateTime>
 #include <QTimer>
 
+#ifdef Q_OS_MAC
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#endif
 #include <cmath>
 #include <algorithm>
 
@@ -32,9 +40,64 @@ double samplesToMs(uint64_t samples)
 
 } // namespace
 
+// ── Backend selection ───────────────────────────────────────────────────────
+
+QString VirtualAudioBridge::backendName(Backend b)
+{
+    return b == Backend::DeviceMapped ? QStringLiteral("DeviceMapped")
+                                      : QStringLiteral("Native");
+}
+
+VirtualAudioBridge::Backend VirtualAudioBridge::backendFromName(const QString& name,
+                                                                Backend fallback)
+{
+    if (name.compare(QLatin1String("DeviceMapped"), Qt::CaseInsensitive) == 0) {
+        return Backend::DeviceMapped;
+    }
+    if (name.compare(QLatin1String("Native"), Qt::CaseInsensitive) == 0) {
+        return Backend::Native;
+    }
+    return fallback;
+}
+
+bool VirtualAudioBridge::nativeBackendAvailable()
+{
+#if defined(Q_OS_MAC) || defined(HAVE_PIPEWIRE)
+    return true;
+#else
+    return false;   // Windows: no signed WDM driver (see docs/windows-dax.md)
+#endif
+}
+
+VirtualAudioBridge::Backend VirtualAudioBridge::defaultBackend()
+{
+    return nativeBackendAvailable() ? Backend::Native : Backend::DeviceMapped;
+}
+
+VirtualAudioBridge::Backend VirtualAudioBridge::configuredBackend()
+{
+    const QString v = AppSettings::instance()
+                          .value(backendSettingKey(), backendName(defaultBackend()))
+                          .toString();
+    const Backend b = backendFromName(v, defaultBackend());
+    if (b == Backend::Native && !nativeBackendAvailable()) {
+        return Backend::DeviceMapped;
+    }
+    return b;
+}
+
 VirtualAudioBridge::VirtualAudioBridge(QObject* parent)
-    : QObject(parent)
+    : VirtualAudioBridge(configuredBackend(), parent)
 {}
+
+VirtualAudioBridge::VirtualAudioBridge(Backend backend, QObject* parent)
+    : QObject(parent)
+    , m_backend(backend)
+{
+    if (m_backend == Backend::Native && !nativeBackendAvailable()) {
+        m_backend = Backend::DeviceMapped;
+    }
+}
 
 VirtualAudioBridge::~VirtualAudioBridge()
 {
@@ -46,6 +109,132 @@ QString VirtualAudioBridge::shmName(int channel)
     return QStringLiteral("/aethersdr-dax-%1").arg(channel);
 }
 
+void VirtualAudioBridge::setGain(float g)
+{
+    m_gain = std::clamp(g, 0.0f, 1.0f);
+    if (m_mapped) {
+        m_mapped->setGain(m_gain);
+    }
+#ifdef HAVE_PIPEWIRE
+    if (m_pipewire) {
+        m_pipewire->setGain(m_gain);
+    }
+#endif
+}
+
+void VirtualAudioBridge::setChannelGain(int channel, float g)
+{
+    if (channel < 1 || channel > NUM_CHANNELS) {
+        return;
+    }
+    const float clamped = std::clamp(g, 0.0f, 1.0f);
+    m_channelGain[channel - 1].store(clamped, std::memory_order_relaxed);
+    if (m_mapped) {
+        m_mapped->setChannelGain(channel, clamped);   // ignores channels it lacks
+    }
+#ifdef HAVE_PIPEWIRE
+    if (m_pipewire) {
+        m_pipewire->setChannelGain(channel, clamped);
+    }
+#endif
+}
+
+void VirtualAudioBridge::setTxGain(float g)
+{
+    m_txGain = std::clamp(g, 0.0f, 1.0f);
+    if (m_mapped) {
+        m_mapped->setTxGain(m_txGain);
+    }
+#ifdef HAVE_PIPEWIRE
+    if (m_pipewire) {
+        m_pipewire->setTxGain(m_txGain);
+    }
+#endif
+}
+
+void VirtualAudioBridge::reloadDeviceMapping()
+{
+    if (m_mapped) {
+        m_mapped->reloadDeviceMapping();
+    }
+}
+
+bool VirtualAudioBridge::open(int activeChannels, bool receiveOnly)
+{
+    if (m_open.load(std::memory_order_acquire)) return true;
+    m_lastError.clear();
+    m_receiveOnly = receiveOnly;
+
+    if (m_backend == Backend::DeviceMapped) {
+        return openDelegate(activeChannels, receiveOnly);
+    }
+#if defined(Q_OS_MAC)
+    return openSharedMemory(activeChannels, receiveOnly);
+#elif defined(HAVE_PIPEWIRE)
+    return openDelegate(activeChannels, receiveOnly);
+#else
+    Q_UNUSED(activeChannels);
+    m_lastError = QStringLiteral("No native DAX driver on this platform.");
+    return false;
+#endif
+}
+
+bool VirtualAudioBridge::openDelegate(int activeChannels, bool receiveOnly)
+{
+    if (m_backend == Backend::DeviceMapped) {
+        Q_UNUSED(activeChannels);   // the device mapping decides which channels exist
+        m_mapped = std::make_unique<DeviceMappedDax>();
+        connect(m_mapped.get(), &DeviceMappedDax::txAudioReady,
+                this, &VirtualAudioBridge::txAudioReady);
+        connect(m_mapped.get(), &DeviceMappedDax::daxRxLevel,
+                this, &VirtualAudioBridge::daxRxLevel);
+        connect(m_mapped.get(), &DeviceMappedDax::daxTxLevel,
+                this, &VirtualAudioBridge::daxTxLevel);
+        for (int ch = 1; ch <= DeviceMappedDax::NUM_CHANNELS; ++ch) {
+            m_mapped->setChannelGain(ch, m_channelGain[ch - 1].load(std::memory_order_relaxed));
+        }
+        m_mapped->setTxGain(m_txGain);
+        if (!m_mapped->open(receiveOnly)) {
+            m_lastError = m_mapped->lastError();
+            m_mapped.reset();
+            return false;
+        }
+        m_lastError = m_mapped->lastError();   // partial-open warnings, if any
+        m_open.store(true, std::memory_order_release);
+        qCInfo(lcDax) << "VirtualAudioBridge: using device-mapped DAX backend";
+        return true;
+    }
+
+#ifdef HAVE_PIPEWIRE
+    // Linux Native: behaviour is exactly PipeWireAudioBridge's.
+    m_pipewire = new PipeWireAudioBridge(this);
+    connect(m_pipewire, &PipeWireAudioBridge::txAudioReady,
+            this, &VirtualAudioBridge::txAudioReady);
+    connect(m_pipewire, &PipeWireAudioBridge::daxRxLevel,
+            this, &VirtualAudioBridge::daxRxLevel);
+    connect(m_pipewire, &PipeWireAudioBridge::daxTxLevel,
+            this, &VirtualAudioBridge::daxTxLevel);
+    for (int ch = 1; ch <= NUM_CHANNELS; ++ch) {
+        m_pipewire->setChannelGain(ch, m_channelGain[ch - 1].load(std::memory_order_relaxed));
+    }
+    m_pipewire->setTxGain(m_txGain);
+    if (!m_pipewire->open(activeChannels, receiveOnly)) {
+        m_lastError = QStringLiteral("Could not create the PulseAudio/PipeWire DAX devices "
+                                     "(is pactl installed?).");
+        delete m_pipewire;
+        m_pipewire = nullptr;
+        return false;
+    }
+    m_open.store(true, std::memory_order_release);
+    return true;
+#else
+    Q_UNUSED(activeChannels);
+    Q_UNUSED(receiveOnly);
+    return false;
+#endif
+}
+
+#ifdef Q_OS_MAC
 static bool openShmSegment(const char* name, int& fd, DaxShmBlock*& block)
 {
     // Try to open existing segment first (HAL plugin may already have it mapped).
@@ -64,8 +253,25 @@ static bool openShmSegment(const char* name, int& fd, DaxShmBlock*& block)
             return false;
         }
     }
-    // else: segment already exists at the right size — reuse it so the
-    // HAL plugin's existing mmap stays valid.
+    // else: segment already exists — reuse it so the HAL plugin's existing
+    // mmap stays valid.  If a previous run died between shm_open(O_CREAT)
+    // and ftruncate() the object is still 0 bytes; mapping and writing it
+    // would SIGBUS, so size it now.
+    struct stat st{};
+    if (fstat(fd, &st) != 0) {
+        qCWarning(lcDax) << "VirtualAudioBridge: fstat failed for" << name;
+        ::close(fd);
+        fd = -1;
+        return false;
+    }
+    if (st.st_size < static_cast<off_t>(sizeof(DaxShmBlock))
+        && ftruncate(fd, sizeof(DaxShmBlock)) != 0) {
+        qCWarning(lcDax) << "VirtualAudioBridge: shm segment" << name
+                         << "is too small (" << st.st_size << "bytes) and cannot be resized";
+        ::close(fd);
+        fd = -1;
+        return false;
+    }
 
     void* ptr = mmap(nullptr, sizeof(DaxShmBlock), PROT_READ | PROT_WRITE,
                      MAP_SHARED, fd, 0);
@@ -82,16 +288,14 @@ static bool openShmSegment(const char* name, int& fd, DaxShmBlock*& block)
     b->readPos.store(0, std::memory_order_relaxed);
     b->sampleRate = 24000;
     b->channels = 2;
+    // The reader re-announces its protocol on its next IO cycle.
+    b->reserved[0] = 0;
     block = b;
     return true;
 }
 
-bool VirtualAudioBridge::open(int activeChannels, bool receiveOnly)
+bool VirtualAudioBridge::openSharedMemory(int activeChannels, bool receiveOnly)
 {
-    if (m_open.load(std::memory_order_acquire)) return true;
-
-    m_receiveOnly = receiveOnly;
-
     // Open only as many RX shm segments as the radio has slices (the device
     // list follows the radio — product decision, #4854). open() is reached
     // from MainWindow::startDax(), which runs on a 3 s post-connect timer, so
@@ -123,6 +327,9 @@ bool VirtualAudioBridge::open(int activeChannels, bool receiveOnly)
         // Use a short interval and fixed-size reads so TX stays close to real-time.
         m_txPollTimer = new QTimer(this);
         m_txPollTimer->setInterval(2);
+        // Coarse timers are coalesced by macOS when the app is not frontmost
+        // (observed 40+ ms ticks during DAX TX); ask for the precise kind.
+        m_txPollTimer->setTimerType(Qt::PreciseTimer);
         connect(m_txPollTimer, &QTimer::timeout, this, [this]() {
             static int pollNum = 0;
             ++pollNum;
@@ -136,9 +343,15 @@ bool VirtualAudioBridge::open(int activeChannels, bool receiveOnly)
                          << "avail=" << (wp - rp) << "active=" << m_txBlock->active;
             }
 
-            // Drain multiple small chunks each tick to avoid stale backlog.
-            constexpr int FRAMES_PER_READ = 128;   // ~5.3ms @ 24kHz
-            constexpr int MAX_CHUNKS_PER_TICK = 8; // keep UI responsive under load
+            // Drain EVERYTHING available each tick, in small chunks.  A
+            // per-tick cap (formerly 8 x 128 frames = 43 ms) meant any tick
+            // interval above ~43 ms consumed audio slower than the device
+            // produced it: the backlog grew until the stall guard in
+            // readTxAudio() dropped it, every few hundred ms, in the middle
+            // of the transmission (FLEX-6700 fw 4.1.5, OFDM data did not
+            // decode).  The bound below (~1.4 s) only stops a pathological loop.
+            constexpr int FRAMES_PER_READ = 128;     // ~5.3ms @ 24kHz
+            constexpr int MAX_CHUNKS_PER_TICK = 256;
             for (int i = 0; i < MAX_CHUNKS_PER_TICK; ++i) {
                 const TxCoordinator::Context context = m_txContext;
                 QByteArray audio = readTxAudio(FRAMES_PER_READ);
@@ -162,7 +375,7 @@ bool VirtualAudioBridge::open(int activeChannels, bool receiveOnly)
     return true;
 }
 
-void VirtualAudioBridge::setTxContext(const TxCoordinator::Context& context)
+void VirtualAudioBridge::setSharedMemoryTxContext(const TxCoordinator::Context& context)
 {
     if (!context.permitsDispatch(TxCoordinator::monotonicMs()) || m_txContext.sameContext(context)) {
         return;
@@ -175,8 +388,46 @@ void VirtualAudioBridge::setTxContext(const TxCoordinator::Context& context)
     }
     m_txContext = context;
 }
+#endif // Q_OS_MAC
+
+void VirtualAudioBridge::setTxContext(const TxCoordinator::Context& context)
+{
+    if (m_mapped) {
+        m_mapped->setTxContext(context);
+        return;
+    }
+#ifdef HAVE_PIPEWIRE
+    if (m_pipewire) {
+        m_pipewire->setTxContext(context);
+        return;
+    }
+#endif
+#ifdef Q_OS_MAC
+    setSharedMemoryTxContext(context);
+#else
+    Q_UNUSED(context);
+#endif
+}
 
 void VirtualAudioBridge::close()
+{
+    // Stop the feedDaxAudio fast path before the delegates go away.
+    m_open.store(false, std::memory_order_release);
+    if (m_mapped) {
+        m_mapped->close();
+        m_mapped.reset();
+    }
+#ifdef HAVE_PIPEWIRE
+    if (m_pipewire) {
+        m_pipewire->close();
+        delete m_pipewire;
+        m_pipewire = nullptr;
+    }
+#endif
+    closeSharedMemory();
+}
+
+void VirtualAudioBridge::closeSharedMemory()
 {
     m_txContext = {};
     if (m_silenceTimer) {
@@ -192,6 +443,7 @@ void VirtualAudioBridge::close()
         m_txPollTimer = nullptr;
     }
 
+#ifdef Q_OS_MAC
     for (int i = 0; i < NUM_CHANNELS; ++i) {
         if (m_blocks[i]) {
             m_blocks[i]->active = 0;
@@ -212,6 +464,7 @@ void VirtualAudioBridge::close()
         ::close(m_txShmFd);
         m_txShmFd = -1;
     }
+#endif
 
     m_open.store(false, std::memory_order_release);
 }
@@ -219,6 +472,16 @@ void VirtualAudioBridge::close()
 void VirtualAudioBridge::setTransmitting(bool tx)
 {
     if (m_receiveOnly) { return; }
+    if (m_mapped) {
+        m_mapped->setTransmitting(tx);
+        return;
+    }
+#ifdef HAVE_PIPEWIRE
+    if (m_pipewire) {
+        m_pipewire->setTransmitting(tx);
+        return;
+    }
+#endif
     m_transmitting.store(tx, std::memory_order_release);
 
     if (tx) {
@@ -233,6 +496,7 @@ void VirtualAudioBridge::setTransmitting(bool tx)
                     this, &VirtualAudioBridge::feedSilenceToAllChannels);
         }
         m_silenceElapsed.start();
+        m_silenceFramesWritten = 0;
         m_silenceTimer->start();
     }
     // NOTE: we do NOT stop the silence timer on TX→RX here.
@@ -268,17 +532,16 @@ void VirtualAudioBridge::feedSilenceToAllChannels()
         return;
     }
 
-    // Compute the exact number of stereo samples needed based on elapsed
-    // wall-clock time since the last tick.  This eliminates cumulative drift
-    // caused by QTimer jitter (the old code wrote a fixed 960 samples per
-    // 20 ms tick, but late ticks produced fewer samples than real-time).
-    const qint64 elapsedNs = m_silenceElapsed.nsecsElapsed();
-    m_silenceElapsed.start();
-
-    // stereo samples = elapsed_s * sampleRate * 2 channels
-    const int silenceSamples = static_cast<int>(
-        elapsedNs * 24000LL * 2 / 1000000000LL);
-    if (silenceSamples <= 0) return;
+    // Feed silence in whole stereo frames, tracking the total owed since TX
+    // started so QTimer jitter causes no cumulative drift.  Writing an odd
+    // sample count (the per-tick elapsed*48000 truncation) shifted every
+    // later frame by one sample, swapping L/R for the HAL plug-in readers.
+    const qint64 framesDue = m_silenceElapsed.nsecsElapsed() * 24000LL / 1000000000LL;
+    const qint64 frames = std::min<qint64>(framesDue - m_silenceFramesWritten,
+                                           DaxShmBlock::RING_SIZE / 2);
+    m_silenceFramesWritten = framesDue;
+    if (frames <= 0) return;
+    const int silenceSamples = static_cast<int>(frames) * 2;
 
     for (int i = 0; i < NUM_CHANNELS; ++i) {
         auto* block = m_blocks[i];
@@ -295,6 +558,12 @@ void VirtualAudioBridge::feedSilenceToAllChannels()
 void VirtualAudioBridge::resetRxChannel(int channel)
 {
     if (channel < 1 || channel > NUM_CHANNELS) { return; }
+#ifdef HAVE_PIPEWIRE
+    if (m_pipewire) {
+        m_pipewire->resetRxChannel(channel);   // emits its own level, forwarded
+        return;
+    }
+#endif
     DaxShmBlock* block = m_blocks[channel-1];
     if (block) {
         block->readPos.store(block->writePos.load(std::memory_order_acquire),std::memory_order_release);
@@ -312,6 +581,21 @@ void VirtualAudioBridge::feedDaxAudio(int channel, const QByteArray& pcm)
     // which observes m_lastAudioMs to decide when to self-stop.
     if (channel < 1 || channel > NUM_CHANNELS) return;
 
+    // Delegating backends. The delegates are thread-affine to this object's
+    // thread, so a bridge that is not on the Native shm backend must be fed
+    // through a queued (or same-thread) connection — which is what a
+    // connect() with the bridge as context object gives.
+    if (m_mapped) {
+        m_mapped->feedDaxAudio(channel, pcm);   // ignores channels it lacks
+        return;
+    }
+#ifdef HAVE_PIPEWIRE
+    if (m_pipewire) {
+        m_pipewire->feedDaxAudio(channel, pcm);
+        return;
+    }
+#endif
+
     auto* block = m_blocks[channel - 1];
     if (!block) return;
 
@@ -326,7 +610,9 @@ void VirtualAudioBridge::feedDaxAudio(int channel, const QByteArray& pcm)
     // Output: float32 stereo @ 24 kHz into the ring buffer — direct 1:1 copy.
     // HAL plugin also runs at 24 kHz, so no resampling needed.
     const auto* samples = reinterpret_cast<const float*>(pcm.constData());
-    const int numSamples = pcm.size() / static_cast<int>(sizeof(float));  // total float count (L,R,L,R,...)
+    // Whole stereo frames only: a stray odd sample would shift every later
+    // frame in the ring by one and swap L/R for the HAL plug-in readers.
+    const int numSamples = (pcm.size() / static_cast<int>(sizeof(float))) & ~1;  // L,R,L,R,...
 
     const float chGain = m_channelGain[channel - 1].load(std::memory_order_relaxed);
     auto& stats = m_rxTiming[channel - 1];
@@ -343,14 +629,21 @@ void VirtualAudioBridge::feedDaxAudio(int channel, const QByteArray& pcm)
     block->writePos.store(wp, std::memory_order_release);
     stats.writtenSamples += static_cast<uint64_t>(numSamples);
 
+    // A per-client-cursor HAL plug-in never advances readPos (it is only our
+    // resync marker there) and bounds each client's latency itself, so
+    // "writePos - readPos" is not a backlog: clamping it would move the marker
+    // on every write and make every client skip audio.
+    const bool clientCursors =
+        block->reserved[0] == DaxShmBlock::kReaderProtocolClientCursors;
+
     uint32_t currentRp = block->readPos.load(std::memory_order_acquire);
     uint32_t backlogSamples = wp - currentRp;
     stats.peakBacklogSamples = std::max(stats.peakBacklogSamples, backlogSamples);
 
-    if (backlogSamples > DaxShmBlock::RING_SIZE)
+    if (!clientCursors && backlogSamples > DaxShmBlock::RING_SIZE)
         ++stats.overrunEvents;
 
-    if (backlogSamples > kRxMaxBacklogSamples) {
+    if (!clientCursors && backlogSamples > kRxMaxBacklogSamples) {
         const uint32_t newRp = wp - kRxTargetBacklogSamples;
         if (newRp > currentRp) {
             const uint32_t trimmedSamples = newRp - currentRp;
@@ -433,13 +726,23 @@ QByteArray VirtualAudioBridge::readTxAudio(int maxFrames)
         available = wp - rp;
     }
 
-    // Low-latency guard: if backlog grows, skip stale audio and keep only
-    // a small recent window near the writer head.
-    constexpr uint32_t TARGET_BACKLOG_SAMPLES = 256 * 2; // 256 frames ≈ 10.7ms
-    constexpr uint32_t MAX_BACKLOG_SAMPLES = 768 * 2;    // 768 frames ≈ 32ms
+    // Stall guard: if the reader fell far behind (the poll timer runs on
+    // the GUI thread), drop the stale backlog once and resume near the
+    // writer head.  The bound must sit well above ordinary timer jitter:
+    // at 32 ms every waterfall repaint that delayed the 2 ms poll cut
+    // audio out of the middle of a transmission - harmless for a tone,
+    // fatal for OFDM/PSK data (each cut is a timing jump the receiver
+    // cannot follow; measured on a FLEX-6700, fw 4.1.5).  The reader drains
+    // everything available every tick, so latency does not accumulate
+    // below this bound.
+    constexpr uint32_t TARGET_BACKLOG_SAMPLES = 960 * 2;   // 960 frames = 40 ms
+    constexpr uint32_t MAX_BACKLOG_SAMPLES = 6000 * 2;     // 6000 frames = 250 ms
     if (available > MAX_BACKLOG_SAMPLES) {
+        const uint32_t dropped = (available - TARGET_BACKLOG_SAMPLES) / 2;
         rp = wp - TARGET_BACKLOG_SAMPLES;
         available = wp - rp;
+        qCWarning(lcDax) << "VirtualAudioBridge: TX reader stalled, dropped"
+                         << dropped << "frames of stale DAX TX audio";
     }
 
     uint32_t totalSamples = available;

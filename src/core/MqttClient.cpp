@@ -82,9 +82,11 @@ void MqttClient::connectToBroker(const QString& host, quint16 port,
     mosquitto_message_callback_set(m_mosq, onMessage);
 
     if (!username.isEmpty()) {
+        const QByteArray usernameUtf8 = username.toUtf8();
+        const QByteArray passwordUtf8 = password.toUtf8();
         mosquitto_username_pw_set(m_mosq,
-            username.toUtf8().constData(),
-            password.isEmpty() ? nullptr : password.toUtf8().constData());
+            usernameUtf8.constData(),
+            password.isEmpty() ? nullptr : passwordUtf8.constData());
     }
 
 #ifdef HAVE_MQTT_TLS

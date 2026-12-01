@@ -7754,6 +7754,7 @@ set_tests_properties(station_antenna_menu_test PROPERTIES
 add_executable(spectrum_overlay_station_antenna_test
     tests/spectrum_overlay_station_antenna_test.cpp
     src/gui/SpectrumOverlayMenu.cpp
+    src/gui/N1mmSpectrumDialog.cpp  # Fork: N1MM+ spectrum button in the overlay menu
     src/gui/FrontEndOverloadIndicator.cpp
     src/gui/SpectrumOverlayWheelGuard.cpp
     src/gui/MemoryBrowsePanel.cpp
@@ -10486,6 +10487,7 @@ set_tests_properties(spectrum_overlay_wheel_guard_test PROPERTIES
 add_executable(spectrum_overlay_band_highlight_test
     tests/spectrum_overlay_band_highlight_test.cpp
     src/gui/SpectrumOverlayMenu.cpp
+    src/gui/N1mmSpectrumDialog.cpp  # Fork: N1MM+ spectrum button in the overlay menu
     src/gui/FrontEndOverloadIndicator.cpp
     src/gui/SpectrumOverlayWheelGuard.cpp
     src/gui/MemoryBrowsePanel.cpp
@@ -10522,6 +10524,7 @@ set_tests_properties(spectrum_overlay_band_highlight_test PROPERTIES
 add_executable(spectrum_overlay_mouse_boundary_test
     tests/spectrum_overlay_mouse_boundary_test.cpp
     src/gui/SpectrumOverlayMenu.cpp
+    src/gui/N1mmSpectrumDialog.cpp  # Fork: N1MM+ spectrum button in the overlay menu
     src/gui/FrontEndOverloadIndicator.cpp
     src/gui/SpectrumOverlayWheelGuard.cpp
     src/gui/MemoryBrowsePanel.cpp
@@ -10559,6 +10562,7 @@ set_tests_properties(spectrum_overlay_mouse_boundary_test PROPERTIES
 add_executable(spectrum_overlay_dax_availability_test
     tests/spectrum_overlay_dax_availability_test.cpp
     src/gui/SpectrumOverlayMenu.cpp
+    src/gui/N1mmSpectrumDialog.cpp  # Fork: N1MM+ spectrum button in the overlay menu
     src/gui/FrontEndOverloadIndicator.cpp
     src/gui/SpectrumOverlayWheelGuard.cpp
     src/gui/MemoryBrowsePanel.cpp
@@ -10596,6 +10600,7 @@ set_tests_properties(spectrum_overlay_dax_availability_test PROPERTIES
 add_executable(noise_floor_range_test
     tests/noise_floor_range_test.cpp
     src/gui/SpectrumOverlayMenu.cpp
+    src/gui/N1mmSpectrumDialog.cpp  # Fork: N1MM+ spectrum button in the overlay menu
     src/gui/FrontEndOverloadIndicator.cpp
     src/gui/SpectrumOverlayWheelGuard.cpp
     src/gui/MemoryBrowsePanel.cpp
@@ -10700,6 +10705,7 @@ add_test(NAME antenna_choice_gate_test COMMAND antenna_choice_gate_test)
 add_executable(spectrum_overlay_auto_rf_gain_refusal_test
     tests/spectrum_overlay_auto_rf_gain_refusal_test.cpp
     src/gui/SpectrumOverlayMenu.cpp
+    src/gui/N1mmSpectrumDialog.cpp  # Fork: N1MM+ spectrum button in the overlay menu
     src/gui/FrontEndOverloadIndicator.cpp
     src/gui/SpectrumOverlayWheelGuard.cpp
     src/gui/MemoryBrowsePanel.cpp
@@ -11561,6 +11567,7 @@ set_tests_properties(radio_model_client_state_test PROPERTIES TIMEOUT 120)
 add_executable(spectrum_overlay_fft_fps_bounds_test
     tests/spectrum_overlay_fft_fps_bounds_test.cpp
     src/gui/SpectrumOverlayMenu.cpp
+    src/gui/N1mmSpectrumDialog.cpp  # Fork: N1MM+ spectrum button in the overlay menu
     src/gui/FrontEndOverloadIndicator.cpp
     src/gui/SpectrumOverlayWheelGuard.cpp
     src/gui/MemoryBrowsePanel.cpp
@@ -11597,6 +11604,7 @@ set_tests_properties(spectrum_overlay_fft_fps_bounds_test PROPERTIES
 add_executable(spectrum_overlay_memory_layout_test
     tests/spectrum_overlay_memory_layout_test.cpp
     src/gui/SpectrumOverlayMenu.cpp
+    src/gui/N1mmSpectrumDialog.cpp  # Fork: N1MM+ spectrum button in the overlay menu
     src/gui/FrontEndOverloadIndicator.cpp
     src/gui/SpectrumOverlayWheelGuard.cpp
     src/gui/MemoryBrowsePanel.cpp
@@ -12987,6 +12995,161 @@ if(WIN32)
     target_link_libraries(external_file_path_test PRIVATE shell32 ole32 uuid)
 endif()
 add_test(NAME external_file_path_test COMMAND external_file_path_test)
+
+# ── Fork additions ── (tests) ────────────────────────────────────────────────
+# Tests the private fork adds on top of upstream. They exercise fork sources
+# that live in libaethercore (see "Fork additions" in the root CMakeLists.txt),
+# so they link aethercore instead of listing sources, as upstream's engine
+# tests do. Each is declared only while its source file is in the tree, so
+# removing a fork feature removes its test without an edit here.
+# tests/profile_transfer_test.cpp is upstream's and is registered above.
+#
+# aether_fork_engine_test(<name> [LIBS <extra libs>...]): tests/<name>.cpp,
+# linked against aethercore and Qt6::Core. The add_executable() calls stay
+# literal, as "Bound" at the top of this file requires.
+function(aether_fork_engine_test name)
+    cmake_parse_arguments(PARSE_ARGV 1 _fork "" "" "LIBS")
+    target_include_directories(${name} PRIVATE src)
+    target_link_libraries(${name} PRIVATE aethercore Qt6::Core ${_fork_LIBS})
+    set_target_properties(${name} PROPERTIES AUTOMOC ON)
+    add_test(NAME ${name} COMMAND ${name} ${_fork_UNPARSED_ARGUMENTS})
+endfunction()
+
+# Client DSP chain ordering snapshot + RX-chain stage processing.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/client_chain_test.cpp")
+    add_executable(client_chain_test tests/client_chain_test.cpp)
+    aether_fork_engine_test(client_chain_test)
+endif()
+
+# Protocol parsers for unvalidated network input. The VITA-49 cases are
+# overread/overwrite regressions: run them with -DAETHERSDR_SANITIZER=address.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/command_parser_test.cpp")
+    add_executable(command_parser_test tests/command_parser_test.cpp)
+    aether_fork_engine_test(command_parser_test)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/vita49_parse_test.cpp")
+    add_executable(vita49_parse_test tests/vita49_parse_test.cpp)
+    aether_fork_engine_test(vita49_parse_test LIBS Qt6::Network Qt6::Test)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/slice_model_status_test.cpp")
+    add_executable(slice_model_status_test tests/slice_model_status_test.cpp)
+    aether_fork_engine_test(slice_model_status_test)
+endif()
+
+# TX interlock used by the AETHER_GUI_TEST automation build; header-only.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/tx_safety_test.cpp")
+    add_executable(tx_safety_test tests/tx_safety_test.cpp)
+    target_include_directories(tx_safety_test PRIVATE src)
+    target_link_libraries(tx_safety_test PRIVATE Qt6::Core)
+    add_test(NAME tx_safety_test COMMAND tx_safety_test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/gui/CommandPalette.cpp")
+    add_executable(command_palette_test
+        tests/command_palette_test.cpp
+        src/gui/CommandPalette.cpp)
+    target_include_directories(command_palette_test PRIVATE src)
+    target_link_libraries(command_palette_test PRIVATE aetherdesktop_support Qt6::Widgets)
+    set_target_properties(command_palette_test PROPERTIES AUTOMOC ON)
+    add_test(NAME command_palette_test COMMAND command_palette_test)
+    set_tests_properties(command_palette_test PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/FreeDvReporterProtocol.cpp")
+    add_executable(freedv_reporter_protocol_test tests/freedv_reporter_protocol_test.cpp)
+    aether_fork_engine_test(freedv_reporter_protocol_test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/resampler_rate_test.cpp")
+    add_executable(resampler_rate_test tests/resampler_rate_test.cpp)
+    aether_fork_engine_test(resampler_rate_test)
+endif()
+
+if(CODEC2_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/FreeDvEngine.cpp")
+    add_executable(freedv_engine_test tests/freedv_engine_test.cpp)
+    aether_fork_engine_test(freedv_engine_test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/Ale2gWord.cpp")
+    add_executable(ale2g_golay_test tests/ale2g_golay_test.cpp)
+    aether_fork_engine_test(ale2g_golay_test)
+    add_executable(ale2g_modem_test tests/ale2g_modem_test.cpp)
+    aether_fork_engine_test(ale2g_modem_test)
+    add_executable(ale2g_controller_test tests/ale2g_controller_test.cpp)
+    aether_fork_engine_test(ale2g_controller_test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/CatKenwoodProtocol.cpp")
+    add_executable(cat_kenwood_test tests/cat_kenwood_test.cpp)
+    aether_fork_engine_test(cat_kenwood_test LIBS Qt6::Network)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/WsjtxMessage.cpp")
+    add_executable(wsjtx_message_test tests/wsjtx_message_test.cpp)
+    aether_fork_engine_test(wsjtx_message_test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/Scanner.cpp")
+    add_executable(scanner_test tests/scanner_test.cpp)
+    aether_fork_engine_test(scanner_test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/RotatorClient.cpp")
+    add_executable(rotator_test tests/rotator_test.cpp)
+    aether_fork_engine_test(rotator_test LIBS Qt6::Network Qt6::Test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/SpectrumRecorder.cpp")
+    add_executable(spectrum_recording_test tests/spectrum_recording_test.cpp)
+    aether_fork_engine_test(spectrum_recording_test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/IqRecorder.cpp")
+    add_executable(iq_wav_test tests/iq_wav_test.cpp)
+    aether_fork_engine_test(iq_wav_test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/CwKeyerLogic.cpp")
+    add_executable(cw_keyer_test tests/cw_keyer_test.cpp)
+    aether_fork_engine_test(cw_keyer_test)
+endif()
+
+# Takes cty.dat as argv[1] for the callsign-to-entity checks.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/CwSkimmer.cpp")
+    add_executable(cw_skimmer_test tests/cw_skimmer_test.cpp)
+    aether_fork_engine_test(cw_skimmer_test "${CMAKE_CURRENT_SOURCE_DIR}/resources/cty.dat")
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/DaxDevicePipeline.cpp")
+    add_executable(device_mapped_dax_test tests/device_mapped_dax_test.cpp)
+    aether_fork_engine_test(device_mapped_dax_test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/SliceAudioRouting.cpp")
+    add_executable(slice_audio_routing_test tests/slice_audio_routing_test.cpp)
+    aether_fork_engine_test(slice_audio_routing_test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/models/Logbook.cpp")
+    add_executable(logbook_test tests/logbook_test.cpp)
+    target_compile_definitions(logbook_test PRIVATE
+        AETHER_CTY_DAT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/resources/cty.dat")
+    aether_fork_engine_test(logbook_test LIBS Qt6::Sql)
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/ContestEngine.cpp")
+        add_executable(contest_test tests/contest_test.cpp)
+        target_compile_definitions(contest_test PRIVATE
+            AETHER_CTY_DAT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/resources/cty.dat")
+        aether_fork_engine_test(contest_test LIBS Qt6::Gui Qt6::Sql)
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/LogUploaders.cpp")
+        add_executable(log_upload_test tests/log_upload_test.cpp)
+        aether_fork_engine_test(log_upload_test LIBS Qt6::Network Qt6::Sql)
+    endif()
+endif()
+# ── End fork additions (tests) ───────────────────────────────────────────────
 
 # ── Deferred retrofits: applied after the LAST test, wherever it is declared ──
 #

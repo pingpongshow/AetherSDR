@@ -5,7 +5,7 @@
 #include <vector>
 #include <cstdint>
 
-namespace r8b { class CDSPResampler24; }
+namespace r8b { class CDSPResampler; }
 
 namespace AetherSDR {
 
@@ -22,6 +22,19 @@ public:
     // maxBlockSamples: max mono samples per process() call
     // reqTransBand: transition band in percent of Nyquist (default 2.0 = ~950 taps; 45.0 = ~42 taps)
     Resampler(double srcRate, double dstRate, int maxBlockSamples = 4096, double reqTransBand = 2.0);
+
+    // Named filter profiles.
+    //  HighQuality:     the default above (r8brain CDSPResampler24, 2 %
+    //                   transition band, 180 dB stop band). Transparent, but
+    //                   at 8 kHz the linear-phase filter holds back ~297 ms
+    //                   per stage.
+    //  LowLatencyVoice: 10 % transition band, 100 dB stop band. Pass band to
+    //                   90 % of the lower Nyquist (3.6 kHz at 8 kHz, 7.2 kHz
+    //                   at 16 kHz) — ample for FreeDV/RADE modem signals
+    //                   (< 3 kHz) and 16 kHz speech; ~16 ms per stage at
+    //                   8 kHz, ~8 ms at 16 kHz (resampler_rate_test).
+    enum class Profile { HighQuality, LowLatencyVoice };
+    Resampler(double srcRate, double dstRate, int maxBlockSamples, Profile profile);
     ~Resampler();
 
     // Resample mono float32 PCM. Returns resampled mono float32.
@@ -52,6 +65,7 @@ public:
 
     double srcRate() const { return m_srcRate; }
     double dstRate() const { return m_dstRate; }
+    Profile profile() const { return m_profile; }
 
     // Linear-phase signal delay expressed in source-rate samples. prewarm()
     // consumes r8brain's no-output startup interval, but it does not remove
@@ -64,7 +78,9 @@ private:
     double m_srcRate;
     double m_dstRate;
     int    m_maxBlockSamples;
-    std::unique_ptr<r8b::CDSPResampler24> m_resampler;
+    Profile m_profile{Profile::HighQuality};
+    // CDSPResampler24 for HighQuality; the base class carries both profiles.
+    std::unique_ptr<r8b::CDSPResampler> m_resampler;
     int m_groupDelayInputFrames{0};
     std::vector<double> m_inBuf;   // float32 → double conversion buffer
 };

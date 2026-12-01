@@ -38,6 +38,8 @@
 #include "TxCaptureHealthTracker.h"
 #include "SpectralNR.h"
 #include "OpusTxPacer.h"
+#include "DaxTxPacer.h"
+#include "SliceAudioOutputs.h"
 
 class QMediaDevices;
 class QThread;
@@ -714,6 +716,15 @@ public:
     double rxBufferPeakMs() const { return m_rxBufferPeakMs.load(); }
     quint64 rxBufferUnderrunCount() const { return m_rxBufferUnderrunCount.load(); }
     int rxBufferSampleRate() const { return m_rxBufferSampleRate.load(); }
+
+    // ── Per-slice RX audio routing (see SliceAudioRouting.h) ─────────────
+    // Call on the audio thread (QMetaObject::invokeMethod with a lambda).
+    // An empty table (default) closes every extra output and makes
+    // feedSliceDaxAudio() a no-op, so the main output path is untouched.
+    void setSliceAudioRoutes(const QVector<AetherSDR::SliceRouteRuntime>& routes);
+    // Mirrors the slice's radio audio_level/audio_pan onto its extra output.
+    void setSliceRouteGain(int sliceId, AetherSDR::StereoGain gain);
+    bool sliceRoutingActive() const { return m_sliceRoutingActive.load(); }
     // 1 on a mono-only RX output, else 2 (#7616).
     int rxDeviceChannelCount() const { return m_rxDeviceChannels.load(); }
     int rxPlaybackQueuedMs() const
@@ -781,6 +792,10 @@ public slots:
     // Legacy internal/playback ingress: native float32 stereo at 24 kHz.
     // Live producers use feedPcmFrame so validation survives queued delivery.
     void feedAudioData(const QByteArray& pcm);
+    // Receives DAX RX audio (24 kHz stereo float32, e.g. the legacyStereo24()
+    // of PanadapterStream::daxPcmReady) for per-slice routing. Emits
+    // sliceDaxFeedReady for DAX-bridge targets.
+    void feedSliceDaxAudio(int daxChannel, const QByteArray& pcm);
     void feedPcmFrame(const AetherSDR::PcmFrame& frame);
     void feedKiwiPcmFrame(const QString& sourceId, const AetherSDR::PcmFrame& frame);
     // Receives decoded KiwiSDR PCM after a clean protocol decoder exists.
@@ -886,6 +901,9 @@ signals:
                                              int sampleRate);
 
     void pcMicLevelChanged(float peakDbfs, float avgDbfs);  // client-side PC mic metering
+    // Per-slice routing: forward to the DAX bridge's feedDaxAudio(channel, pcm)
+    // (the bridge lives on the main thread; connect queued).
+    void sliceDaxFeedReady(int bridgeChannel, const QByteArray& pcm);
     void txInputDeviceMissingChanged(bool missing);
     void scopeSamplesReady(const QByteArray& monoFloat32Pcm, int sampleRate, bool tx);
     // Emitted on the local TX audio that will feed the radio. For PC mic
@@ -1226,6 +1244,18 @@ private:
     std::unique_ptr<class OpusCodec> m_opusTxCodec; // lazy-init on first TX with Opus
     QByteArray    m_opusTxAccumulator;  // accumulate stereo samples for Opus frame
     OpusTxPacer   m_opusTxPacer;
+    // Radio-native DAX TX pacing (dax=1 route, external DAX/TCI audio only):
+    // packets are released on the 24 kHz sample clock with a fixed lead held
+    // in the radio, instead of as the bridge delivers them (see DaxTxPacer.h).
+    // Touched only on the audio thread (feedDaxTxAudioInternal, the pace
+    // timer and clearTxAccumulators). The WSPR pump and the modem route are
+    // already clocked by their producers and bypass it.
+    void paceDaxTx();
+    DaxTxPacer    m_daxTxPacer;
+    QTimer*       m_daxTxPaceTimer{nullptr};
+    QElapsedTimer m_daxTxPaceClock;
+    QElapsedTimer m_daxTxDropLogTimer;
+    quint64       m_daxTxLoggedUnderruns{0};
     QTimer*       m_opusTxPaceTimer{nullptr};
     QElapsedTimer m_opusTxPaceClock;
     QElapsedTimer m_opusTxDropLogTimer;
@@ -1557,6 +1587,10 @@ private:
     // data after extended idle, or radio stops sending VITA-49 packets).
     // Restarts the RX stream after ~15 seconds of silence. (#1411)
     QElapsedTimer m_lastAudioFeedTime;
+
+    // Per-slice routing outputs (audio thread only).
+    std::unique_ptr<SliceAudioOutputs> m_sliceOutputs;
+    std::atomic<bool> m_sliceRoutingActive{false};
     static constexpr qint64 kAudioLivenessTimeoutMs = 15000;
 
     // TCI client active-audio gate: started on every feedDaxTxAudio() frame

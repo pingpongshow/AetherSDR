@@ -261,6 +261,9 @@ private:
     friend class VitaSequenceLossLogTestAccess;
     friend struct PanadapterDbmRangeTestAccess;
     friend struct PanadapterLatePacketTestAccess;
+    // Fork: tests/vita49_parse_test.cpp feeds malformed datagrams to the
+    // private decode entry point under ASan. Test-only.
+    friend struct Vita49TestAccess;
     PcmProducer m_pcmProducer;
     std::map<quint32, std::unique_ptr<PcmProducer>> m_daxPcm;
     void publishLegacyDaxAudio(quint32 streamId, int channel, const QByteArray& pcm);

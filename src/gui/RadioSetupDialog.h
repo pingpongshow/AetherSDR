@@ -172,6 +172,7 @@ private:
     QWidget* buildNetworkTab();
     QGroupBox* buildIpConfigGroup();
     QWidget* buildGpsTab();
+    void refreshGpsFields();
     QWidget* buildTxTab();
     QWidget* buildPhoneCwTab();
     QWidget* buildRxTab();
@@ -354,6 +355,19 @@ private:
     // Network tab → Agent Automation (MCP) toggle. Held so the async start
     // result can reconcile it (#4181); null until buildNetworkTab() runs.
     QPushButton* m_automationBridgeBtn{nullptr};
+
+    // GPS tab fields (refreshed on RadioModel::gpsStatusChanged)
+    QLabel* m_gpsInstalledLabel{nullptr};
+    QLabel* m_gpsLatLabel{nullptr};
+    QLabel* m_gpsLonLabel{nullptr};
+    QLabel* m_gpsGridLabel{nullptr};
+    QLabel* m_gpsAltitudeLabel{nullptr};
+    QLabel* m_gpsTrackedLabel{nullptr};
+    QLabel* m_gpsVisibleLabel{nullptr};
+    QLabel* m_gpsSpeedLabel{nullptr};
+    QLabel* m_gpsFreqErrorLabel{nullptr};
+    QLabel* m_gpsStatusLabel{nullptr};
+    QLabel* m_gpsTimeLabel{nullptr};
 
     // License Info
     QLabel* m_licSubscriptionLabel{nullptr};

@@ -38,6 +38,12 @@
 #include "RxApplet.h"
 #include "SpectrumOverlayMenu.h"
 #include "SpectrumWidget.h"
+// ── Fork: scanner / command palette / logging shortcuts ──
+#include "CommandPalette.h"
+#include "ScannerPanel.h"
+#include "core/ContestEngine.h"
+#include "mainwindow/StationToolsController.h"
+// ── end Fork ──
 #include "TitleBar.h"
 #include "VfoWidget.h"
 #include "MainWindowShortcutState.h"
@@ -1971,6 +1977,52 @@ void MainWindow::registerShortcutActions()
             if (s) s->setXit(!s->xitOn(), s->xitFreq());
         });
 
+    // ── Fork: Logging / SO2R (unbound by default; users assign keys) ─────
+    // m_toolsCtl is created after this runs, so it is looked up per trigger.
+    // so2r_swap_tx moves the TX flag to the other slice; it never keys.
+    m_shortcutManager.registerAction("log_open", "Open Logbook", "Logging",
+        QKeySequence(), [this]() { if (m_toolsCtl) { m_toolsCtl->showLogbook(); } });
+    m_shortcutManager.registerAction("log_quick_entry", "Log: Quick Entry", "Logging",
+        QKeySequence(), [this]() { if (m_toolsCtl) { m_toolsCtl->focusLogQuickEntry(); } });
+    m_shortcutManager.registerAction("so2r_swap_tx", "SO2R: Swap TX", "Logging",
+        QKeySequence(), [this]() {
+            if (So2rController* s = m_toolsCtl ? m_toolsCtl->so2r() : nullptr) { s->swapTx(); }
+        });
+    m_shortcutManager.registerAction("so2r_swap_focus", "SO2R: Swap Focus", "Logging",
+        QKeySequence(), [this]() {
+            if (So2rController* s = m_toolsCtl ? m_toolsCtl->so2r() : nullptr) { s->swapFocus(); }
+        });
+    m_shortcutManager.registerAction("so2r_toggle_role", "SO2R: Run/S&P", "Logging",
+        QKeySequence(), [this]() {
+            if (So2rController* s = m_toolsCtl ? m_toolsCtl->so2r() : nullptr) { s->toggleRole(); }
+        });
+
+    // ── Fork: Scanner (unbound by default) ──────────────────────────────
+    m_shortcutManager.registerAction("scan_open", "Open Scanner", "Scanner",
+        QKeySequence(), [this]() { showScannerPanel(); });
+    m_shortcutManager.registerAction("scan_start_stop", "Scan Start/Stop", "Scanner",
+        QKeySequence(), [this]() {
+            if (ScannerPanel* p = scannerPanel()) { p->toggleStartStop(); }
+        });
+    m_shortcutManager.registerAction("scan_pause", "Scan Pause/Resume", "Scanner",
+        QKeySequence(), [this]() {
+            if (ScannerPanel* p = scannerPanel()) { p->togglePause(); }
+        });
+    m_shortcutManager.registerAction("scan_skip", "Scan Skip Channel", "Scanner",
+        QKeySequence(), [this]() {
+            if (ScannerPanel* p = scannerPanel()) { p->skipCurrent(); }
+        });
+
+    // ── Fork: Command palette ───────────────────────────────────────────
+    // Registered like any other action so it shows up in the keyboard
+    // shortcuts editor and can be rebound. The palette filters its own entry
+    // out of the result list.
+    m_shortcutManager.registerAction(
+        "command_palette", "Command Palette", "View",
+        QKeySequence("Ctrl+Shift+P"),
+        [this] { showCommandPalette(); });
+    // ── end Fork ────────────────────────────────────────────────────────
+
     // ── Registry-declared actions (keyboard side; MIDI side publishes in
     // registerMidiParams). Before loadBindings so their saved keys load. ──
     registerControlActions();
@@ -2365,5 +2417,17 @@ void MainWindow::togglePanZoomMode(bool segmentZoom)
     togglePanZoomModeForPan(panId, segmentZoom);
 }
 
+
+// ── Fork: command palette (Ctrl+Shift+P) ──
+void MainWindow::showCommandPalette()
+{
+    // Created on first use and kept alive: it is parented to the window, and
+    // rebuilding the list is cheap enough that there is no reason to churn the
+    // dialog on every invocation.
+    if (!m_commandPalette) {
+        m_commandPalette = new CommandPalette(&m_shortcutManager, this);
+    }
+    m_commandPalette->showPalette();
+}
 
 } // namespace AetherSDR

@@ -7,6 +7,7 @@
 #include <QThread>
 #include <QPointer>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -117,6 +118,7 @@ bool SliceModel::refuseOffThread(const char* setter) const
 void SliceModel::setFrequency(double mhz)
 {
     if (refuseOffThread(__func__)) { return; }
+    mhz = std::max(0.0, mhz);   // fork: scanner/CAT maths must never tune below DC
     if (m_locked) {
         notifyTuneBlockedByLock();
         return;
@@ -148,6 +150,7 @@ void SliceModel::setFrequency(double mhz)
 void SliceModel::tuneAndRecenter(double mhz)
 {
     if (refuseOffThread(__func__)) { return; }
+    mhz = std::max(0.0, mhz);
     if (m_locked) {
         notifyTuneBlockedByLock();
         return;
@@ -1564,6 +1567,32 @@ void SliceModel::setFmDeviation(int hz)
     emit fmDeviationChanged(hz);
 }
 
+// Fork: FlexLib Slice.FMTX1750 — "slice set <n> fm_tone_burst=0|1" (fw 4.1.5).
+void SliceModel::setFmToneBurst(bool on)
+{
+    if (refuseOffThread(__func__)) { return; }
+    const auto field = SliceControlRequest::Field::FmToneBurst;
+    if (m_fmToneBurst == on) { return; }
+    const auto current = captureControlIntent(field);
+    m_fmToneBurst = on;
+    emit controlRequested({field, on});
+    if (!current()) { return; }
+    emit fmToneBurstChanged(on);
+}
+
+// Fork: FlexLib Slice.DFMPreDeEmphasis — "slice set <n> dfm_pre_de_emphasis=0|1".
+void SliceModel::setDfmPreDeEmphasis(bool on)
+{
+    if (refuseOffThread(__func__)) { return; }
+    const auto field = SliceControlRequest::Field::DfmPreDeEmphasis;
+    if (m_dfmPreDeEmphasis == on) { return; }
+    const auto current = captureControlIntent(field);
+    m_dfmPreDeEmphasis = on;
+    emit controlRequested({field, on});
+    if (!current()) { return; }
+    emit dfmPreDeEmphasisChanged(on);
+}
+
 void SliceModel::setAudioGain(float gain)
 {
     if (refuseOffThread(__func__)) { return; }
@@ -2517,6 +2546,16 @@ void SliceModel::applyChanges(const SliceDelta& d)
     if (d.fmDeviation.has_value()) {
         m_fmDeviation = *d.fmDeviation;
         emit fmDeviationChanged(m_fmDeviation);
+    }
+    // Fork: 1750 Hz tone burst and DFM pre/de-emphasis (FlexLib Slice.FMTX1750 /
+    // Slice.DFMPreDeEmphasis; keys seen on FLEX-6700 fw 4.1.5).
+    if (d.fmToneBurst.has_value() && m_fmToneBurst != *d.fmToneBurst) {
+        m_fmToneBurst = *d.fmToneBurst;
+        emit fmToneBurstChanged(m_fmToneBurst);
+    }
+    if (d.dfmPreDeEmphasis.has_value() && m_dfmPreDeEmphasis != *d.dfmPreDeEmphasis) {
+        m_dfmPreDeEmphasis = *d.dfmPreDeEmphasis;
+        emit dfmPreDeEmphasisChanged(m_dfmPreDeEmphasis);
     }
 
     // (applyRecalledStepHz is defined next to the status decode on purpose: the

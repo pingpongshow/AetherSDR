@@ -22,8 +22,11 @@ static constexpr quint16 kAgPort = 9007;
 static constexpr int kKeepAliveMs = 30000;
 static constexpr int kSelectionStatusTimeoutMs = 5000;
 static constexpr int kPortInitRetryMs = 5000;
-// Discovery timeout: remove device if no broadcast in 5 seconds.
-static constexpr int kDiscoveryTimeoutMs = 5000;
+// The AG broadcasts its discovery datagram roughly once per second. Check for
+// stale devices every 2 s and drop any not heard from in 10 s (~10 missed
+// broadcasts) so a single lost UDP packet never flaps presence.
+static constexpr int kDiscoveryCheckMs = 2000;
+static constexpr qint64 kDeviceStaleMs = 10000;
 // Never evict a blocked target: churn must not replenish its retry budget.
 // At capacity, unknown targets stay blocked until a tracked budget is reset.
 static constexpr qsizetype kMaxAuthTargets = 128;
@@ -238,12 +241,13 @@ void AntennaGeniusModel::startDiscovery()
             this, &AntennaGeniusModel::onDiscoveryDatagram);
 
     // Timeout timer: prune devices that stop broadcasting.
+    if (!m_discoveryClock.isValid()) {
+        m_discoveryClock.start();
+    }
     m_discoveryTimeout = new QTimer(this);
-    m_discoveryTimeout->setInterval(kDiscoveryTimeoutMs);
-    connect(m_discoveryTimeout, &QTimer::timeout, this, []() {
-        // In a full implementation we'd track last-seen timestamps.
-        // For now we rely on the device broadcasting every 1 s.
-    });
+    m_discoveryTimeout->setInterval(kDiscoveryCheckMs);
+    connect(m_discoveryTimeout, &QTimer::timeout,
+            this, &AntennaGeniusModel::pruneStaleDevices);
     m_discoveryTimeout->start();
 
     qCDebug(lcTuner) << "AntennaGenius: discovery started on UDP" << kAgPort;
@@ -290,6 +294,8 @@ void AntennaGeniusModel::onDiscoveryDatagram()
         if (info.serial.isEmpty() || info.ip.isNull())
             continue;
 
+        m_lastSeenMs.insert(info.serial, m_discoveryClock.elapsed());
+
         // Check if already known
         bool found = false;
         for (auto& d : m_discoveredDevices) {
@@ -332,6 +338,52 @@ void AntennaGeniusModel::onDiscoveryDatagram()
             if (serialChanged)
                 emit antennasChanged();
         }
+    }
+}
+
+void AntennaGeniusModel::pruneStaleDevices()
+{
+    if (!m_discoveryClock.isValid()) {
+        return;
+    }
+    const qint64 now = m_discoveryClock.elapsed();
+    const bool wasPresent = !m_discoveredDevices.isEmpty();
+
+    for (int i = m_discoveredDevices.size() - 1; i >= 0; --i) {
+        const QString serial = m_discoveredDevices[i].serial;
+
+        // Keep the device we are connected (or connecting) to: its TCP
+        // session is the authoritative liveness signal, and broadcasts may
+        // not cross subnets/VPNs even though control traffic does.
+        if (m_tcpSocket && m_device.serial == serial) {
+            if (m_lastSeenMs.contains(serial)) {
+                m_lastSeenMs.insert(serial, now);
+            }
+            continue;
+        }
+
+        // Only devices learned from a broadcast can go stale. A manually
+        // connected device (upstream appends it on TCP connect) never
+        // broadcast to us, so silence says nothing about it.
+        if (!m_lastSeenMs.contains(serial)) {
+            continue;
+        }
+
+        const qint64 lastSeen = m_lastSeenMs.value(serial, now);
+        if (now - lastSeen < kDeviceStaleMs) {
+            continue;
+        }
+
+        qCDebug(lcTuner) << "AntennaGenius: lost" << m_discoveredDevices[i].name
+                         << "serial" << serial << "(no broadcast for"
+                         << (now - lastSeen) << "ms)";
+        m_discoveredDevices.removeAt(i);
+        m_lastSeenMs.remove(serial);
+        emit deviceLost(serial);
+    }
+
+    if (wasPresent && m_discoveredDevices.isEmpty()) {
+        emit presenceChanged(false);
     }
 }
 

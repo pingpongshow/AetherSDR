@@ -159,7 +159,9 @@ void DxClusterClient::scheduleReconnect()
 {
     if (m_intentionalDisconnect) return;
     if (m_reconnectTimer->isActive()) return;  // already scheduled — don't compound backoff
-    int delay = std::min(InitialReconnectDelayMs * (1 << m_reconnectAttempts),
+    // Clamp the exponent: 1 << n overflows int long before the cap matters.
+    const int exponent = std::min(m_reconnectAttempts, 8);
+    int delay = std::min(InitialReconnectDelayMs * (1 << exponent),
                          MaxReconnectDelayMs);
     qCDebug(lcDxCluster) << "DxClusterClient: reconnecting in" << delay
                          << "ms (attempt" << m_reconnectAttempts + 1 << ")";

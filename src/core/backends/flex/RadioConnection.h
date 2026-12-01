@@ -138,6 +138,9 @@ private:
     void resetSocket();
     void resetSessionState();
     void processLine(const QString& line);
+    // Auto bind mode: local IPv4 address of a physical interface on the
+    // radio's subnet (empty if none) so a VPN route cannot capture the session.
+    static QHostAddress sameSubnetLocalAddress(const QHostAddress& radio);
     void setState(ConnectionState s);
     bool writeSocketCommand(quint32 seq, const QString& command);
     FlexCommandSession::WriteResult writeSocketCommandResult(quint32 seq, const QString& command);

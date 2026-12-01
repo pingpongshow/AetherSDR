@@ -82,6 +82,17 @@ This menu contains configuration that changes station behavior, control surfaces
 - `Keyboard Shortcuts` enables or disables shortcut handling, and `Configure Shortcuts...` opens the shortcut editor.
 - `Reset Settings...` restores application settings after confirmation.
 
+### `Mode`
+
+This menu is the top-level launcher for decoder-oriented operating modes.
+
+- `CW -> CW Decode Panel`: shows or hides the built-in CW decode overlay for the active CW slice.
+- `HF-Fax / Weather Fax -> Open HF-Fax Decoder...`: opens the standalone weather-fax decoder with station presets, slice retuning controls, and scrolling image output.
+- `FT8 / FT4 / JT65 / WSPR`: opens the built-in weak-signal decoder and transmit dialog for native FT8, FT4, JT65, and WSPR operation.
+- `FreeDV / Digital Voice -> Open FreeDV Reporter...`: jumps directly to the FreeDV tab inside SpotHub.
+- `FreeDV / Digital Voice -> FreeDV Reporter`: starts or stops the FreeDV reporter connection when that feature is present in the build.
+- `RTTY / PSK / Olivia / JS8 / fldigi...`: opens the digital-modes guide for external decoder applications and setup workflows.
+
 ### `Profiles`
 
 This menu manages operating profiles.

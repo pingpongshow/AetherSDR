@@ -2362,6 +2362,12 @@ void PanadapterStream::sendToRadio(const QByteArray& packet)
         m_packetSinkForTest(packet);
         return;
     }
+#ifdef AETHER_GUI_TEST
+    // TX interlock (GUI test build): drop TX audio / netcw keying packets so a
+    // test radio is never keyed. LAN/WAN keepalive and registration datagrams
+    // do not go through sendToRadio().
+    return;
+#endif
     if (m_radioAddress.isNull() || m_radioPort == 0) {
         static int dropCount = 0;
         if (++dropCount <= 5)

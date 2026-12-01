@@ -3,9 +3,13 @@
 #include "LanBindAddress.h"
 #include "core/LogManager.h"
 #include "core/backends/sim/DemoRadioConstants.h"
+#ifdef AETHER_GUI_TEST
+#include "testing/TxSafety.h"
+#endif
 
 #include <algorithm>
 #include <QEventLoop>
+#include <QNetworkInterface>
 #include <QNetworkProxy>
 #include <QTimer>
 
@@ -259,8 +263,20 @@ void RadioConnection::connectToHost(const QHostAddress& address,
     }
     resetSessionState();
 
-    const QHostAddress preferredBindAddr =
+    QHostAddress preferredBindAddr =
         (bindMode == RadioBindMode::Explicit) ? explicitBindAddr : sessionBindAddr;
+    if (bindMode != RadioBindMode::Explicit && preferredBindAddr.isNull()) {
+        // Auto mode with no remembered source: prefer a physical interface on
+        // the radio's own subnet. VPNs (e.g. Tailscale subnet routes) can
+        // otherwise capture the route, so the radio sees a NATed client IP and
+        // its VITA-49 UDP stream / file-transfer callbacks never reach us.
+        // A failed bind still falls back to OS routing below.
+        preferredBindAddr = sameSubnetLocalAddress(address);
+        if (!preferredBindAddr.isNull()) {
+            qCDebug(lcConnection) << "RadioConnection: auto-selected same-subnet source"
+                                  << preferredBindAddr.toString();
+        }
+    }
     const bool shouldBind = matchesLanAddressFamily(address, preferredBindAddr);
     if (bindMode == RadioBindMode::Explicit && !preferredBindAddr.isNull() && !shouldBind) {
         const QString msg = QStringLiteral("Local TCP source address %1 has a different address family from radio %2")
@@ -312,6 +328,34 @@ void RadioConnection::connectToHost(const QHostAddress& address,
     qCDebug(lcConnection) << "RadioConnection: connecting to" << address.toString() << ":" << port;
     setState(ConnectionState::Connecting);
     m_socket->connectToHost(address, port);
+}
+
+QHostAddress RadioConnection::sameSubnetLocalAddress(const QHostAddress& radio)
+{
+    if (radio.protocol() != QAbstractSocket::IPv4Protocol) {
+        return {};
+    }
+    const QList<QNetworkInterface> ifaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface& iface : ifaces) {
+        const QNetworkInterface::InterfaceFlags flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
+            || flags.testFlag(QNetworkInterface::IsLoopBack)
+            || flags.testFlag(QNetworkInterface::IsPointToPoint)) {
+            continue;  // VPN tunnels (utun/tun) are point-to-point
+        }
+        const QList<QNetworkAddressEntry> entries = iface.addressEntries();
+        for (const QNetworkAddressEntry& entry : entries) {
+            const QHostAddress ip = entry.ip();
+            if (ip.protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() <= 0
+                || entry.prefixLength() >= 32) {
+                continue;
+            }
+            if (radio.isInSubnet(ip, entry.prefixLength())) {
+                return ip;
+            }
+        }
+    }
+    return {};
 }
 
 void RadioConnection::resetSessionState()
@@ -646,6 +690,13 @@ FlexCommandSession::WriteResult RadioConnection::writeSocketCommandResult(quint3
     if (!isConnected() || !m_socket || isSyntheticDemo()) {
         return FlexCommandSession::WriteResult::NotWritten;
     }
+#ifdef AETHER_GUI_TEST
+    // GUI test builds must never key a real radio: refuse at the socket.
+    if (TxSafety::isTransmitCommand(command)) {
+        qCWarning(lcConnection) << "TX INTERLOCK (GUI test build): blocked" << command;
+        return FlexCommandSession::WriteResult::NotWritten;
+    }
+#endif
 
     const QByteArray data = CommandParser::buildCommand(seq, command);
     if (command.startsWith("ping")) {
@@ -669,7 +720,7 @@ void RadioConnection::onSocketConnected()
     m_localPort = m_socket->localPort();
     qCDebug(lcConnection) << "RadioConnection: local TCP endpoint"
                           << m_localAddr.toString() << ":" << m_localPort;
-    qDebug() << "RTT method:" << (kernelRttMs() >= 0 ? "kernel TCP_INFO" : "QElapsedTimer fallback");
+    qCDebug(lcConnection) << "RTT method:" << (kernelRttMs() >= 0 ? "kernel TCP_INFO" : "QElapsedTimer fallback");
 }
 
 void RadioConnection::onSocketDisconnected()

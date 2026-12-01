@@ -243,6 +243,36 @@ int main()
                !anyNaNorInf(buf.data(), frames / 2));
     }
 
+    // ── Test 9: tail decaying into silence never goes subnormal ──────
+    // Freeverb's feedback combs decay exponentially; without snapping
+    // tiny state to zero the delay lines sit in the denormal range for
+    // tens of seconds after the input goes silent (gate closed, mic
+    // muted), which stalls the audio thread on x86 (10-100x slower ops).
+    {
+        ClientReverb r;
+        r.prepare(kSampleRate);
+        r.setEnabled(true);
+        r.setMix(1.0f);
+        r.setDecayS(4.0f);
+        r.setDamping(0.0f);
+        const int frames = static_cast<int>(kSampleRate * 240.0);
+        std::vector<float> buf(kBlockSize * 2, 0.0f);
+        buf[0] = 1.0f;
+        buf[1] = 1.0f;
+        long subnormal = 0;
+        for (int done = 0; done < frames; done += kBlockSize) {
+            r.process(buf.data(), kBlockSize, 2);
+            for (float s : buf) {
+                if (std::fpclassify(s) == FP_SUBNORMAL) {
+                    ++subnormal;
+                }
+            }
+            std::fill(buf.begin(), buf.end(), 0.0f);
+        }
+        report("silent tail produces no subnormal samples", subnormal == 0,
+               "subnormal=" + std::to_string(subnormal));
+    }
+
     if (g_failed == 0) {
         std::printf("\nAll tests passed.\n");
         return 0;

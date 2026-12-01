@@ -646,6 +646,16 @@ PanadapterApplet::PanadapterApplet(QWidget* parent)
     layout->addWidget(m_rttyPanel);
 }
 
+void PanadapterApplet::setMaximizedState(bool maximized)
+{
+    if (!m_maxBtn) {
+        return;
+    }
+    m_maxBtn->setText(maximized ? QStringLiteral("\u2750") : QStringLiteral("\u25a1"));  // ❐ / □
+    m_maxBtn->setToolTip(maximized ? QStringLiteral("Restore panadapter layout")
+                                   : QStringLiteral("Maximize panadapter"));
+}
+
 void PanadapterApplet::setMultiPanMode(bool multi)
 {
     // In single-pan mode, hide all decorations — nothing to pop out, maximize, or close

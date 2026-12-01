@@ -76,6 +76,12 @@ enum class WfColorScheme : int {
     Plasma,        // black → purple → magenta → orange → yellow
     Purple,        // SmartSDR "Add Purple": black→blue→green→yellow→red→purple→white
     Glacier,       // deep blue → blue → ice blue → white (first preset not black at t=0)
+    // Perceptually-uniform, colourblind-safe schemes (fork). Lightness rises
+    // monotonically with signal strength, so strength stays readable as
+    // brightness alone. Appended so persisted indices of the schemes above
+    // stay valid.
+    Viridis,       // dark violet → blue → teal → green → yellow
+    Cividis,       // dark blue → slate → khaki → yellow (deuteranopia-optimised)
     Count          // sentinel — number of schemes
 };
 
@@ -97,6 +103,8 @@ inline const char* wfSchemeName(WfColorScheme scheme)
     case WfColorScheme::Plasma:    return "Plasma";
     case WfColorScheme::Purple:    return "Purple";
     case WfColorScheme::Glacier:   return "Glacier";
+    case WfColorScheme::Viridis:   return "Viridis (colourblind-safe)";
+    case WfColorScheme::Cividis:   return "Cividis (colourblind-safe)";
     default:                       return "Default";
     }
 }
@@ -286,6 +294,22 @@ public:
 
     // Update the dBm range used for the waterfall colour map and spectrum Y axis.
     void setDbmRange(float minDbm, float maxDbm);
+
+    // ── Recording playback mode (fork: SpectrumPlayer) ───────────────────
+    // While on, the live entry points (updateSpectrum, updateWaterfallRow,
+    // setFrequencyRange*, setDbmRange) are ignored — the latest live range is
+    // stashed and restored on exit — and the playback* entry points feed the
+    // display instead. Mouse, wheel and pinch input is swallowed so a
+    // recording can never retune the radio. Entering/leaving clears the display.
+    void setPlaybackMode(bool on, const QString& label = {});
+    bool isPlaybackMode() const { return m_playbackMode; }
+    void setPlaybackLabel(const QString& label);
+    void playbackSpectrum(const QVector<float>& binsDbm);
+    void playbackWaterfallRow(const QVector<float>& bins, double lowFreqMhz,
+                              double highFreqMhz, quint32 timecode);
+    void playbackFrequencyRange(double centerMhz, double bandwidthMhz);
+    void playbackDbmRange(float minDbm, float maxDbm);
+    void playbackClear() { clearDisplay(); }
     void cancelPendingDbmRangeChange();
 
     // Noise floor auto-adjust: position (1=top, 99=bottom), enable on/off.
@@ -672,7 +696,8 @@ public:
     bool showKiwiDxSpots() const { return m_showKiwiDxSpots; }
     void setBandPlanManager(class BandPlanManager* mgr);
     void setSingleClickTune(bool on) { m_singleClickTune = on; }
-    void setShowCursorFreq(bool on) { m_showCursorFreq = on; markOverlayDirty(); }
+    // Persists per pan under settingsKey("CursorFreqLabel") (fork).
+    void setShowCursorFreq(bool on);
     bool showCursorFreq() const { return m_showCursorFreq; }
     void setShowFpsMeters(bool on);
     bool showFpsMeters() const { return m_showFpsMeters; }
@@ -1189,6 +1214,8 @@ signals:
                           const QString& comment, int lifetimeSec,
                           bool forwardToCluster);
     void spotRemoveRequested(int spotIndex);
+    // Spot context menu → point the antenna rotator at the spotted station (fork).
+    void rotatorTurnRequested(const QString& callsign, const QString& comment, bool longPath);
 
 protected:
 #ifdef AETHER_GPU_SPECTRUM
@@ -2239,6 +2266,16 @@ private:
     // until the operator picks something else via the spectrum overlay
     // menu's "Background:" colour swatch.
     QColor  m_bgFillColor{QColor(0x0a, 0x0a, 0x14)};
+
+    // Recording playback mode (see setPlaybackMode)
+    bool     m_playbackMode{false};
+    bool     m_playbackFeeding{false};  // true while a playback* call is in progress
+    QString  m_playbackLabel;
+    double   m_liveCenterMhz{0.0};      // latest live range, restored on exit
+    double   m_liveBandwidthMhz{0.0};
+    float    m_liveMinDbm{0.0f};
+    float    m_liveMaxDbm{0.0f};
+    void drawPlaybackBadge(QPainter& p, const QRect& specRect);
 
     // Cursor frequency label
     bool   m_showCursorFreq{false};

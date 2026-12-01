@@ -13,6 +13,7 @@
 #include "ShutdownTrace.h"
 #include "core/dsp/FftwPlannerLock.h"
 #include "ClientEq.h"
+#include "ClientChainStages.h"
 #include "ClientComp.h"
 #include "ClientGate.h"
 #include "ClientTube.h"
@@ -2051,6 +2052,15 @@ AudioEngine::AudioEngine(QObject* parent)
     });
     m_opusTxPaceTimer->start();
 
+    // DAX TX pacing (radio-native route, external DAX/TCI audio). Started on
+    // demand by feedDaxTxAudioInternal() and stopped again once the pacer is
+    // idle, so an idle engine pays no 2 ms wakeups. See DaxTxPacer.h.
+    m_daxTxPaceTimer = new QTimer(this);
+    m_daxTxPaceTimer->setTimerType(Qt::PreciseTimer);
+    m_daxTxPaceTimer->setInterval(2);
+    m_daxTxPaceClock.start();
+    connect(m_daxTxPaceTimer, &QTimer::timeout, this, &AudioEngine::paceDaxTx);
+
     // RX pacing timer -- processes source queues through their RX DSP paths
     // and drains speaker-ready output into QAudioSink at regular intervals.
     // Includes latency management: caps buffer at ~100ms to prevent unbounded
@@ -2864,6 +2874,7 @@ AudioEngine::~AudioEngine()
     }
     stopRxStream();
     stopTxStream();
+    m_sliceOutputs.reset();   // stop per-slice sinks alongside the main sink
 }
 
 QAudioFormat AudioEngine::makeFormat() const
@@ -5925,9 +5936,16 @@ void AudioEngine::processMixedRxAudioData(const QByteArray& pcm,
         // writeAudio runs on the audio thread and each call finishes before
         // the next begins, so a Kiwi block and a main block never share one.
         const QByteArray* postEqSource = nullptr;
-        const QByteArray* stageSource = runRxChain(
-            m_rxChainPacked.load(std::memory_order_acquire), data, chainModules,
-            m_rxChainScratch, bypassRxChainForTx, &postEqSource);
+        const QByteArray* stageSource = nullptr;
+        {
+            // The IIR stages decay into subnormals after their input goes
+            // digitally silent (muted slice); on x86 that is slow enough to
+            // overrun this thread. Flush-to-zero for the chain only.
+            [[maybe_unused]] const ClientChain::ScopedNoDenormals noDenormals;
+            stageSource = runRxChain(
+                m_rxChainPacked.load(std::memory_order_acquire), data, chainModules,
+                m_rxChainScratch, bypassRxChainForTx, &postEqSource);
+        }
 
         // Tap post-EQ audio into the ring buffer for the editor's FFT
         // analyzer. Runs whether EQ is active or bypassed — the tap shows the
@@ -9966,9 +9984,15 @@ void AudioEngine::onTxAudioReady()
     m_txVoiceProcessor->setRnnoiseEnabled(m_rn2TxEnabled.load());
     // Both routes return the same transport Int16 in `data`, so every tap,
     // monitor, meter and the Opus encoder below are untouched by this branch.
-    const bool voiceProcessed = capturedFloat32
-        ? m_txVoiceProcessor->processCapturedFloat32(data)
-        : m_txVoiceProcessor->processCapturedInt16(data);
+    bool voiceProcessed = false;
+    {
+        // Same subnormal guard as the RX chain: a muted mic leaves the strip's
+        // IIR stages decaying through the subnormal range for minutes.
+        [[maybe_unused]] const ClientChain::ScopedNoDenormals noDenormals;
+        voiceProcessed = capturedFloat32
+            ? m_txVoiceProcessor->processCapturedFloat32(data)
+            : m_txVoiceProcessor->processCapturedInt16(data);
+    }
     // Per block: RNNoise and the gate can be toggled mid-over. See
     // TxChainLatency.h.
     TxChainLatency::publishVoiceProcessorFrames(m_txVoiceProcessor->latencyFrames());
@@ -10481,6 +10505,10 @@ void AudioEngine::clearTxAccumulators()
     m_txFloatAccumulator.clear();
     m_daxPreTxBuffer.clear();
     m_opusTxPacer.clear();
+    m_daxTxPacer.clear();
+    if (m_daxTxPaceTimer) {
+        m_daxTxPaceTimer->stop();
+    }
     m_opusTxAccumulator.clear();
     m_accumulatorContext = {};
 }
@@ -10757,9 +10785,86 @@ void AudioEngine::feedDaxTxAudioInternal(const QByteArray& inPcm,
         std::memcpy(pkt.data() + VITA_HEADER_BYTES,
                     m_txFloatAccumulator.constData(), payloadBytes);
 
-        m_txPacketCount = (m_txPacketCount + 1) & 0xF;
-        emitDaxTxPacket(pkt, context);
+        if (forceRadioDaxRoute) {
+            // Engine-clocked producers (the WSPR pump, a modem on a
+            // host-modulating radio) already run on their own sample clock:
+            // send as built, never through a second pacing clock.
+            m_txPacketCount = (m_txPacketCount + 1) & 0xF;
+            emitDaxTxPacket(pkt, context);
+        } else if (m_daxTxAudioPermit.permitsStream(m_txStreamId.load())) {
+            // External DAX/TCI audio arrives in bursts: queued, not sent.
+            // paceDaxTx() releases it on the sample clock and stamps the
+            // packet count at release. The packet keeps the stream grant
+            // that admitted it (DaxTxAudioPermit.h).
+            const bool droppedOldest = m_daxTxPacer.enqueue(
+                {pkt, context, m_daxTxAudioPermit}, m_daxTxPaceClock.nsecsElapsed());
+            if (droppedOldest
+                && (!m_daxTxDropLogTimer.isValid() || m_daxTxDropLogTimer.hasExpired(1000))) {
+                qCWarning(lcDax) << "AudioEngine: DAX TX pacing queue overflow, dropped"
+                                 << m_daxTxPacer.droppedPackets() << "packet(s) so far";
+                m_daxTxDropLogTimer.restart();
+            }
+            if (m_daxTxPaceTimer && !m_daxTxPaceTimer->isActive()) {
+                m_daxTxPaceTimer->start();
+            }
+        }
         m_txFloatAccumulator.remove(0, MONO_BYTES_PER_PKT);
+    }
+    if (!forceRadioDaxRoute) {
+        // Release without waiting for the next timer tick: once the stream is
+        // primed, a packet that is already due goes out in this call.
+        paceDaxTx();
+    }
+}
+
+void AudioEngine::paceDaxTx()
+{
+    const QVector<DaxTxPacer::Packet> due = m_daxTxPacer.takeDue(
+        m_daxTxPaceClock.nsecsElapsed(), TxCoordinator::monotonicMs(), m_txPacketCount);
+    for (const DaxTxPacer::Packet& packet : due) {
+        emit txPacketReady(packet.payload, packet.context, packet.permit);
+    }
+    if (m_daxTxPacer.underruns() != m_daxTxLoggedUnderruns) {
+        m_daxTxLoggedUnderruns = m_daxTxPacer.underruns();
+        qCDebug(lcDax) << "AudioEngine: DAX TX source ran dry, re-priming (underruns:"
+                       << m_daxTxLoggedUnderruns << ")";
+    }
+    if (m_daxTxPacer.idle() && m_daxTxPaceTimer) {
+        m_daxTxPaceTimer->stop();
+    }
+}
+
+// ── Per-slice RX audio routing ──────────────────────────────────────────────
+
+void AudioEngine::setSliceAudioRoutes(const QVector<SliceRouteRuntime>& routes)
+{
+    if (routes.isEmpty()) {
+        m_sliceOutputs.reset();   // closes every extra QAudioSink
+        m_sliceRoutingActive.store(false);
+        return;
+    }
+    if (!m_sliceOutputs) {
+        m_sliceOutputs = std::make_unique<SliceAudioOutputs>();
+    }
+    m_sliceOutputs->setRoutes(routes);
+    m_sliceRoutingActive.store(true);
+}
+
+void AudioEngine::setSliceRouteGain(int sliceId, StereoGain gain)
+{
+    if (m_sliceOutputs) {
+        m_sliceOutputs->setGain(sliceId, gain);
+    }
+}
+
+void AudioEngine::feedSliceDaxAudio(int daxChannel, const QByteArray& pcm)
+{
+    if (!m_sliceOutputs) {
+        return;   // default: no per-slice routing configured
+    }
+    const int bridgeChannel = m_sliceOutputs->feed(daxChannel, pcm);
+    if (bridgeChannel >= 1 && bridgeChannel <= 4) {
+        emit sliceDaxFeedReady(bridgeChannel, pcm);
     }
 }
 

@@ -1495,6 +1495,27 @@ void MainWindow::updateExperimentalRadioSupport(bool connected, bool identityWai
 void MainWindow::wireRadioModel()
 {
     // ── Wire up radio model ────────────────────────────────────────────────
+    // ── Fork: split requests from the Kenwood CAT adapter
+    // (RadioModel::splitRequested). Performed through upstream's split entry:
+    // a requested TX frequency becomes an offset from the RX slice, which
+    // retunes the TX slice of an existing split or enters one at that offset.
+    connect(&m_radioModel, &RadioModel::splitRequested,
+            this, [this](int rxSliceId, bool on, double txFreqMhz) {
+        if (!on) {
+            disableSplit();
+            return;
+        }
+        SliceModel* rx = m_radioModel.slice(rxSliceId);
+        if (!rx) {
+            return;
+        }
+        if (txFreqMhz > 0.0) {
+            applySplitOffsetKHz((txFreqMhz - rx->frequency()) * 1000.0, rxSliceId);
+        } else if (!m_splitActive) {
+            enterSplit(rxSliceId);
+        }
+    });
+    // ── end Fork ──
     connect(&m_radioModel, &RadioModel::connectionStateChanged, this, [this](bool connected) {
         if (!connected) {
             m_pendingDisplayWrites.flush();
@@ -3064,6 +3085,47 @@ void MainWindow::wireCatPorts()
     // ── Unified CAT ports (kCatPorts slots, configured from settings) ───────────
     // Migrate old dual-server settings to the new per-port schema on first run.
     migrateCatSettings();
+    // ── Fork: Kenwood CAT settings migration ──
+    // The fork's SmartSDR-compatible Kenwood/ZZ CAT server (TCP 5002+, one
+    // port per slice) is superseded by the unified CatPort FlexCAT dialect.
+    // One-time: carry an enabled fork configuration over to free CatPort slots
+    // on the same TCP ports so loggers keep working without reconfiguration.
+    {
+        auto& s = AppSettings::instance();
+        if (s.value("CatKenwoodEnabled", "False").toString() == "True"
+            && !s.contains("CatKenwoodMigrated")) {
+            const int base = s.value("CatKenwoodTcpBasePort", "5002").toInt();
+            int slot = 2;   // 0 = rigctld, 1 = FlexCAT 5001 (migrateCatSettings)
+            for (int i = 0; i < 8 && slot < kCatPorts; ++i) {
+                while (slot < kCatPorts
+                       && (s.value(QString("CatPort_%1_Enabled").arg(slot), "False").toString() == "True"
+                           || !s.value(QString("CatPort_%1_Port").arg(slot), "").toString().isEmpty())) {
+                    ++slot;
+                }
+                if (slot >= kCatPorts) {
+                    break;
+                }
+                // Fork binding: slice letter "A".."H", or "Active" (no upstream
+                // equivalent: falls back to slice A).
+                const QString bound = s.value(QString("CatKenwoodSlice_%1").arg(i),
+                                              QString(QChar('A' + i))).toString();
+                int vfoA = 0;
+                if (!bound.isEmpty() && bound != QLatin1String("Active")) {
+                    vfoA = std::clamp(bound.at(0).toUpper().toLatin1() - 'A', 0, 7);
+                }
+                const QString pfx = QString("CatPort_%1_").arg(slot);
+                s.setValue(pfx + "Port",    QString::number(base + i));
+                s.setValue(pfx + "Dialect", "FlexCAT");
+                s.setValue(pfx + "VfoA",    QString::number(vfoA));
+                s.setValue(pfx + "VfoB",    "-1");
+                s.setValue(pfx + "Enabled", "True");
+                ++slot;
+            }
+            s.setValue("CatEnabled", "True");
+            s.setValue("CatKenwoodMigrated", "True");
+            s.save();
+        }
+    }
     for (int i = 0; i < kCatPorts; ++i) {
         // Owned by the session — no QObject parent (parent-based deletion
         // would run after member destruction and recreate #2385).

@@ -13,6 +13,7 @@
 #include "models/CwDecodeSettings.h"
 #include "RttyDecodeSettings.h"
 #include "ScopedChildWidget.h"
+#include "core/LogManager.h"
 #include "GuardedSlider.h"
 #include "MixerControlAvailability.h"
 #include "ComboStyle.h"
@@ -104,6 +105,8 @@
 #include <QAccessible>
 #include <QListWidget>
 #include <QMenu>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QPlainTextEdit>
@@ -2109,6 +2112,49 @@ QWidget* RadioSetupDialog::buildRadioTab()
             m_model->requestRadioSetup({SetupField::ClientStation, stationEdit->text()});
         });
 
+        // Fork: station Maidenhead locator for the in-process digital decoders
+        // (FT8 / FT4 / JT65 / WSPR maps, distance and bearing). Client-side.
+        const QString savedGridSquare = AppSettings::instance()
+                                            .value("StationGridSquare", QString())
+                                            .toString()
+                                            .trimmed()
+                                            .toUpper();
+        auto* stationGridEdit = new QLineEdit(savedGridSquare);
+        stationGridEdit->setObjectName(QStringLiteral("stationGridSquareEdit"));
+        stationGridEdit->setAccessibleName(tr("Station grid square"));
+        stationGridEdit->setMaxLength(6);
+        stationGridEdit->setPlaceholderText("DM13AT");
+        stationGridEdit->setToolTip("Primary station Maidenhead locator used by FT8 / FT4 / JT65 / WSPR maps,\n"
+                                    "distance and bearing calculations, and other digital modes.");
+        stationGridEdit->setValidator(new QRegularExpressionValidator(
+            QRegularExpression(QStringLiteral("^[A-Ra-r]{0,2}[0-9]{0,2}[A-Xa-x]{0,2}$")),
+            stationGridEdit));
+        grid->addWidget(makeInfoField(QStringLiteral("Grid Square:"), stationGridEdit), 2, 0);
+        connect(stationGridEdit, &QLineEdit::textEdited, stationGridEdit, [stationGridEdit](const QString& text) {
+            const QString upper = text.toUpper();
+            if (upper == text)
+                return;
+            const QSignalBlocker blocker(stationGridEdit);
+            stationGridEdit->setText(upper);
+        });
+        connect(stationGridEdit, &QLineEdit::editingFinished, this, [this, stationGridEdit] {
+            const QString gridSquare = stationGridEdit->text().trimmed().toUpper();
+            static const QRegularExpression kGridSquareExpression(QStringLiteral("^[A-R]{2}[0-9]{2}([A-X]{2})?$"));
+            if (!gridSquare.isEmpty() && !kGridSquareExpression.match(gridSquare).hasMatch()) {
+                QMessageBox::warning(this,
+                                     QStringLiteral("Invalid Grid Square"),
+                                     QStringLiteral("Enter a valid 4- or 6-character Maidenhead locator, for example DM13 or DM13AT."));
+                stationGridEdit->setFocus();
+                stationGridEdit->selectAll();
+                return;
+            }
+
+            stationGridEdit->setText(gridSquare);
+            auto& settings = AppSettings::instance();
+            settings.setValue("StationGridSquare", gridSquare);
+            settings.save();
+        });
+
         for (auto* lbl : group->findChildren<QLabel*>()) {
             if (!hasTone(lbl))
                 applyLabelStyle(lbl);
@@ -2756,6 +2802,12 @@ QGroupBox* RadioSetupDialog::buildIpConfigGroup()
         staticGw->setEnabled(true);
         validateInputs(true);
     });
+    // Editing any static field makes the change pending
+    for (auto* edit : {staticIp, staticMask, staticGw}) {
+        connect(edit, &QLineEdit::textEdited, this, [applyBtn](const QString&) {
+            applyBtn->setEnabled(true);
+        });
+    }
     connect(applyBtn, &QPushButton::clicked, this,
             [this, dhcpBtn, staticIp, staticMask, staticGw, applyBtn, validateInputs] {
         validateInputs(false);
@@ -2802,11 +2854,11 @@ QWidget* RadioSetupDialog::buildGpsTab()
 
     // GPS installed status
     {
-        const bool installed = m_model->hasGpsSetupHardware();
-        auto* statusLbl = new QLabel(installed ? "GPS is installed" : "GPS is not installed");
-        setTone(statusLbl, installed ? Tone::Ok : Tone::Error);
-        statusLbl->setAlignment(Qt::AlignCenter);
-        vbox->addWidget(statusLbl);
+        // Text and tone are filled in by refreshGpsFields() so the page
+        // follows the radio while it is open.
+        m_gpsInstalledLabel = new QLabel;
+        m_gpsInstalledLabel->setAlignment(Qt::AlignCenter);
+        vbox->addWidget(m_gpsInstalledLabel);
         vbox->addSpacing(16);
     }
 
@@ -2815,30 +2867,61 @@ QWidget* RadioSetupDialog::buildGpsTab()
         auto* grid = new QGridLayout;
         grid->setSpacing(8);
 
-        auto addField = [&](int row, int col, const QString& label, const QString& value) {
+        auto addField = [&](int row, int col, const QString& label) -> QLabel* {
             auto* lbl = new QLabel(label);
             applyLabelStyle(lbl);
             grid->addWidget(lbl, row, col * 2);
-            auto* val = makeValueLabel(value);
+            auto* val = makeValueLabel(QString());
             grid->addWidget(val, row, col * 2 + 1);
+            return val;
         };
 
-        addField(0, 0, "Latitude:",     m_model->gpsLat());
-        addField(0, 1, "Longitude:",    m_model->gpsLon());
-        addField(1, 0, "Grid Square:",  m_model->gpsGrid());
-        addField(1, 1, "Altitude:",     m_model->gpsAltitude());
-        addField(2, 0, "Sat Tracked:",  QString::number(m_model->gpsTracked()));
-        addField(2, 1, "Sat Visible:",  QString::number(m_model->gpsVisible()));
-        addField(3, 0, "Speed:",        m_model->gpsSpeed());
-        addField(3, 1, "Freq Error:",   m_model->gpsFreqError());
-        addField(4, 0, "Status:",       m_model->gpsStatus());
-        addField(4, 1, "UTC Time:",     m_model->gpsTime());
+        m_gpsLatLabel       = addField(0, 0, "Latitude:");
+        m_gpsLonLabel       = addField(0, 1, "Longitude:");
+        m_gpsGridLabel      = addField(1, 0, "Grid Square:");
+        m_gpsAltitudeLabel  = addField(1, 1, "Altitude:");
+        m_gpsTrackedLabel   = addField(2, 0, "Sat Tracked:");
+        m_gpsVisibleLabel   = addField(2, 1, "Sat Visible:");
+        m_gpsSpeedLabel     = addField(3, 0, "Speed:");
+        m_gpsFreqErrorLabel = addField(3, 1, "Freq Error:");
+        m_gpsStatusLabel    = addField(4, 0, "Status:");
+        m_gpsTimeLabel      = addField(4, 1, "UTC Time:");
 
         vbox->addLayout(grid);
     }
 
+    refreshGpsFields();
+    // Live refresh — the signal args don't cover speed/freq error, so read
+    // everything back from the model getters.
+    connect(m_model, &RadioModel::gpsStatusChanged, this,
+            [this](const QString&, int, int, const QString&, const QString&,
+                   const QString&, const QString&, const QString&) {
+        refreshGpsFields();
+    });
+
     vbox->addStretch(1);
     return page;
+}
+
+void RadioSetupDialog::refreshGpsFields()
+{
+    if (!m_gpsInstalledLabel) {
+        return;
+    }
+    const bool installed = m_model->hasGpsSetupHardware();
+    m_gpsInstalledLabel->setText(installed ? "GPS is installed" : "GPS is not installed");
+    setTone(m_gpsInstalledLabel, installed ? Tone::Ok : Tone::Error);
+
+    m_gpsLatLabel->setText(m_model->gpsLat());
+    m_gpsLonLabel->setText(m_model->gpsLon());
+    m_gpsGridLabel->setText(m_model->gpsGrid());
+    m_gpsAltitudeLabel->setText(m_model->gpsAltitude());
+    m_gpsTrackedLabel->setText(QString::number(m_model->gpsTracked()));
+    m_gpsVisibleLabel->setText(QString::number(m_model->gpsVisible()));
+    m_gpsSpeedLabel->setText(m_model->gpsSpeed());
+    m_gpsFreqErrorLabel->setText(m_model->gpsFreqError());
+    m_gpsStatusLabel->setText(m_model->gpsStatus());
+    m_gpsTimeLabel->setText(m_model->gpsTime());
 }
 QWidget* RadioSetupDialog::buildTxTab()
 {
@@ -3232,6 +3315,20 @@ QWidget* RadioSetupDialog::buildTxTab()
             mpEdit->setToolTip(why);
             mpEdit->setAccessibleDescription(why);
         }
+        if (maxPowerWritable) {
+            // Fork: radio-imposed RF power lockout (tx_rf_power_changes_allowed=0).
+            auto syncMaxPowerLock = [this, mpEdit] {
+                const bool allowed = m_model->transmitModel().txRfPowerChangesAllowed();
+                const QString why = allowed ? QString()
+                    : QStringLiteral("Disabled \u2014 the radio does not currently allow RF power "
+                                     "changes (tx_rf_power_changes_allowed=0)");
+                mpEdit->setEnabled(allowed);
+                mpEdit->setToolTip(why);
+                mpEdit->setAccessibleDescription(why);
+            };
+            connect(&tx, &TransmitModel::txPermissionsChanged, mpEdit, syncMaxPowerLock);
+            syncMaxPowerLock();
+        }
 
         auto* swLbl = new QLabel("Show TX in Waterfall:");
         applyLabelStyle(swLbl);
@@ -3246,6 +3343,31 @@ QWidget* RadioSetupDialog::buildTxTab()
             m_model->requestRadioSetup({SetupField::ShowTxInWaterfall, on});
         });
         grid->addWidget(swBtn, 1, 1);
+
+        // Global TX inhibit (FlexLib Radio.cs TXInhibit → "transmit set inhibit=0|1").
+        // Radio-authoritative: state comes only from transmit status "inhibit=".
+        auto* inhLbl = new QLabel("Inhibit All Transmit:");
+        applyLabelStyle(inhLbl);
+        grid->addWidget(inhLbl, 5, 0);
+        auto* inhBtn = new QPushButton;
+        inhBtn->setCheckable(true);
+        inhBtn->setToolTip("When enabled, the radio refuses to transmit for every client "
+                           "(MOX, PTT, TUNE, VOX, CW).");
+        auto syncInhibit = [this, inhBtn] {
+            const bool on = m_model->transmitModel().txInhibit();
+            const QSignalBlocker blocker(inhBtn);
+            inhBtn->setChecked(on);
+            inhBtn->setText(on ? "TX Inhibited" : "Disabled");
+        };
+        connect(inhBtn, &QPushButton::toggled, this, [this](bool on) {
+            // Model updates optimistically and emits txPermissionsChanged;
+            // the radio's inhibit= status echo reconciles.
+            m_model->transmitModel().setTxInhibit(on);
+        });
+        connect(&tx, &TransmitModel::txPermissionsChanged, inhBtn, syncInhibit);
+        syncInhibit();
+        inhBtn->setAccessibleName(tr("Inhibit all transmit"));
+        grid->addWidget(inhBtn, 5, 1, Qt::AlignLeft);
 
         // Slice–TX Follow Mode (#441, #1351) — mutually exclusive toggles
         auto* followLbl = new QLabel("Slice/TX Follow:");

@@ -78,6 +78,11 @@ public:
     void requestConnect(const QString& serial, quint16 holePunchPort = 0);
     // Ask the SmartLink server to force-disconnect specific GUI clients.
     void disconnectRadioClients(const QString& serial, const QList<quint32>& handles);
+    // Ask the SmartLink server to test the radio's WAN reachability
+    // (UPnP / manual port forwarding for TCP+UDP, NAT hole-punch support).
+    // Result arrives asynchronously via testConnectionResult(). Returns false
+    // if not connected to the SmartLink server.
+    bool testConnection(const QString& serial);
     // Disconnect from SmartLink server
     void disconnect();
     // Reconnect to SmartLink using the current authenticated token.

@@ -1,3 +1,7 @@
+#ifdef AETHER_GUI_TEST
+#include "testing/GuiTestServer.h"
+#include <memory>
+#endif
 #include "gui/MainWindow.h"
 #include "gui/ConnectionPanel.h"
 #include "gui/FramelessMessageBox.h"
@@ -861,6 +865,17 @@ int main(int argc, char* argv[])
                 qWarning() << "local control endpoint not served:" << error;
             }
         }
+
+#ifdef AETHER_GUI_TEST
+        // Fork: developer GUI automation with a transmit interlock (see
+        // src/testing/GuiTestServer.h). Separate from upstream's automation
+        // bridge above; compiled only with -DAETHER_GUI_TEST=ON.
+        std::unique_ptr<AetherSDR::GuiTestServer> guiTestServer;
+        if (const QByteArray port = qgetenv("AETHER_GUI_TEST_PORT"); !port.isEmpty()) {
+            guiTestServer = std::make_unique<AetherSDR::GuiTestServer>(
+                static_cast<quint16>(port.toUShort()));
+        }
+#endif
 
         exitCode = app.exec();
     }

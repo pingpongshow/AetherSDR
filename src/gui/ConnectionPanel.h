@@ -208,6 +208,9 @@ private slots:
     void onLocalConnectClicked();
     void onWanConnectClicked();
     void onWanDisconnectClientsClicked();
+    void onWanTestClicked();
+    void onWanTestResult(const QString& serial, bool upnpTcp, bool upnpUdp,
+                         bool fwdTcp, bool fwdUdp, bool holePunch);
     void onManualIpChanged(const QString& ip);
     void onManualConnectClicked();
     void onManualAdvancedToggled(bool checked);
@@ -440,6 +443,11 @@ private:
     QLabel*      m_smartLinkEmptyLabel{nullptr};
     QPushButton* m_wanDisconnectClientsBtn{nullptr};
     QPushButton* m_wanConnectBtn{nullptr};
+    QPushButton* m_wanTestBtn{nullptr};
+    QLabel*      m_wanTestResultLabel{nullptr};
+    QTimer       m_wanTestTimeout;
+    QString      m_wanTestSerial;               // non-empty while a test is pending
+    static constexpr int kWanTestTimeoutMs = 20000;
     QList<WanRadioInfo> m_wanRadios;
 
     // Manual (VPN / routed) connection

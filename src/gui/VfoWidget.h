@@ -332,8 +332,13 @@ public:
     // for non-split slices, both-sides for split pairs (#2761).
     bool onLeft() const { return m_lastOnLeft; }
 
-#ifdef HAVE_RADE
+#if defined(HAVE_RADE) || defined(HAVE_DIGITAL_VOICE)
+    // Digital voice status indicator (RADE, upstream FreeDV, or the fork's
+    // codec2 FreeDV modes).
     void setRadeActive(bool on, const QString& label = QStringLiteral("RADE"));
+    // Badge prefix ("700E", ...) for the next setRadeActive(true) that does
+    // not pass a label of its own.
+    void setDigitalVoiceTag(const QString& tag);
     void setRadeSynced(bool synced);
     void setRadeSnr(float snrDb);
     void setRadeFreqOffset(float hz);
@@ -789,6 +794,7 @@ private:
     // recompute sites and setHasRadioSideDsp() route through here, so no
     // caller drives these setVisible() directly and none can race another.
     void applyRadioSideDspVisibility();
+    void syncFmDeviation(int hz);
     // RTTY Mark/Shift (shown only in RTTY mode)
     QWidget* m_rttyContainer{nullptr};
     // DIG offset (shown only in DIGL/DIGU mode)
@@ -813,6 +819,9 @@ private:
     QPushButton*   m_fmOffsetUp{nullptr};
     QPushButton*   m_fmRevBtn{nullptr};
     bool           m_xfcHeldByThisControl{false};
+    QComboBox*     m_fmDevCmb{nullptr};      // fm_deviation (Hz)
+    QPushButton*   m_fmToneBurstBtn{nullptr}; // fm_tone_burst (1750 Hz)
+    QPushButton*   m_dfmEmphBtn{nullptr};    // dfm_pre_de_emphasis (DFM only)
     ScrollableLabel* m_markLabel{nullptr};
     ScrollableLabel* m_shiftLabel{nullptr};
     // Mode tab
@@ -882,7 +891,7 @@ private:
     // DAX tab
     QComboBox* m_daxCmb{nullptr};
 
-#ifdef HAVE_RADE
+#if defined(HAVE_RADE) || defined(HAVE_DIGITAL_VOICE)
     QLabel*  m_radeStatusLabel{nullptr};   // freq row: "RADE ●" badge only
     QWidget* m_radeInfoRow{nullptr};        // info row: callsign + SNR + offset
     QLabel*  m_radeCallsignLabel{nullptr};  // hidden until EOO received
@@ -890,6 +899,7 @@ private:
     QLabel*  m_radeOffsetLabel{nullptr};    // "+125Hz" — hidden when no data
     bool     m_radeActive{false};
     QString  m_radeLabel{"RADE"};          // badge prefix: "RADE" or "FreeDV"
+    QString  m_dvPendingTag;                // see setDigitalVoiceTag()
 #endif
 
     static constexpr int WIDGET_W = 252;

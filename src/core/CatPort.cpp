@@ -229,6 +229,18 @@ void CatPort::onRigctlData()
         if (c.socket != socket) continue;
         c.buffer.append(socket->readAll());
 
+        // rigctl lines are short. A peer that streams data without a line
+        // terminator would otherwise grow the buffer without bound.
+        constexpr qsizetype kMaxLineBytes = 64 * 1024;
+        if (c.buffer.size() > kMaxLineBytes
+            && !c.buffer.contains('\n') && !c.buffer.contains('\r')) {
+            qCWarning(lcCat) << "CatPort: dropping rigctl client, line exceeds"
+                             << kMaxLineBytes << "bytes";
+            c.buffer.clear();
+            socket->abort();
+            return;
+        }
+
         while (true) {
             int nlPos = c.buffer.indexOf('\n');
             if (nlPos < 0) nlPos = c.buffer.indexOf('\r');
@@ -459,6 +471,15 @@ void CatPort::onPtyData()
     }
 
     m_ptyBuffer.append(buf, static_cast<int>(n));
+
+    // Unterminated garbage on the PTY must not grow the buffer without bound.
+    constexpr qsizetype kMaxPtyLineBytes = 64 * 1024;
+    if (m_ptyBuffer.size() > kMaxPtyLineBytes
+        && !m_ptyBuffer.contains('\n') && !m_ptyBuffer.contains('\r')
+        && !m_ptyBuffer.contains(';')) {
+        m_ptyBuffer.clear();
+        return;
+    }
 
     // Rigctld framing: newline-delimited
     if (m_dialect == CatDialect::Rigctld) {

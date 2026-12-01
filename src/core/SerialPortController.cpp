@@ -535,6 +535,18 @@ void SerialPortController::pollInputPins()
     if (m_port.error() != QSerialPort::NoError) {
         qCWarning(lcDevices) << "SerialPortController: pinoutSignals() error:"
                              << m_port.errorString();
+        // Device unplugged: stop polling and report once instead of
+        // spamming the log every POLL_INTERVAL_MS.
+        if (m_port.error() == QSerialPort::ResourceError) {
+            const QString msg = QStringLiteral("%1: %2")
+                .arg(m_port.portName(), m_port.errorString());
+            m_port.clearError();
+            // Upstream's close() retires held TX inputs (PTT/paddle) and
+            // publishes the state change; a bare m_port.close() would leave
+            // an asserted PTT input latched after the unplug.
+            close();
+            emit errorOccurred(msg);
+        }
         return;
     }
 
@@ -768,7 +780,26 @@ void SerialPortController::applyInputSample(bool ctsRaw, bool dsrRaw, bool dcdRa
 void SerialPortController::setTransmitting(bool tx)
 {
     applyPin(PinFunction::PTT, tx);
-    applyPin(PinFunction::CwPTT, tx);
+}
+
+// CW PTT is driven separately from PTT: it follows CW-mode transmit state and
+// local key/paddle activity, not every TX (an SSB transmission must not assert
+// a CW PTT line).
+void SerialPortController::setCwTransmitting(bool cwTx)
+{
+    m_cwTransmitting = cwTx;
+    applyCwPtt();
+}
+
+void SerialPortController::setCwActivity(bool active)
+{
+    m_cwActivity = active;
+    applyCwPtt();
+}
+
+void SerialPortController::applyCwPtt()
+{
+    applyPin(PinFunction::CwPTT, m_cwTransmitting || m_cwActivity);
 }
 
 void SerialPortController::setCwKeyDown(bool down)

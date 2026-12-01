@@ -6104,7 +6104,8 @@ ReceiveDispatch IcomCivBackend::requestSliceControl(int sliceId, const SliceCont
     case Field::RttyShift: case Field::DiglOffset: case Field::DiguOffset:
     case Field::Record: case Field::Play: case Field::TxOffset:
     case Field::FmDeviation: case Field::RfGain: case Field::Diversity:
-    case Field::EscEnabled: case Field::EscGain: case Field::EscPhase: case Field::Count:
+    case Field::EscEnabled: case Field::EscGain: case Field::EscPhase:
+    case Field::FmToneBurst: case Field::DfmPreDeEmphasis: case Field::Count:
         return ReceiveDispatch::Unsupported;
     }
     return ReceiveDispatch::Dispatched;
@@ -6166,6 +6167,7 @@ ReceiveDispatch IcomCivBackend::requestTransmitControl(const TransmitControlRequ
     case Field::CwMonitorGain: case Field::CwMonitorPan: case Field::TxProfile:
     case Field::MicProfile: case Field::ApdEnabled: case Field::ApdSampler:
     case Field::ApdReset: case Field::AtuMemories: case Field::AtuClear:
+    case Field::SbMonitorPan: case Field::TxInhibit:
     case Field::PttMicOverride: case Field::Count:
         return ReceiveDispatch::Unsupported;
     }

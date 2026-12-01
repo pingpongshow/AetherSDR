@@ -392,6 +392,11 @@ void FlexStatusIngress::decodeTransmitStatus(const QMap<QString, QString>& kvs)
     carry(kvs, "cwl_enabled", d.cwlEnabled);
     carryClamp(kvs, "mon_gain_cw", d.monGainCw, 0, 100);
     carryClamp(kvs, "mon_pan_cw", d.monPanCw, 0, 100);
+    // Fork: voice monitor pan and TX lockout flags.
+    carryClamp(kvs, "mon_pan_sb", d.monPanSb, 0, 100);
+    carry(kvs, "inhibit", d.txInhibit);
+    carry(kvs, "tx_rf_power_changes_allowed", d.txRfPowerChangesAllowed);
+    carry(kvs, "tx_filter_changes_allowed", d.txFilterChangesAllowed);
 
     // Misc TX
     carry(kvs, "max_power_level", d.maxPowerLevel);

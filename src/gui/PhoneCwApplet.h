@@ -73,8 +73,14 @@ public:
     // disconnected.
     void setHasAlcGainMeter(bool has);
 
+    // Paddle keyer selection, persisted as AppSettings "CwKeyerMode"
+    // ("Radio" | "Ultimatic" | "Bug" | "Straight").  Client-side only: the
+    // radio's own iambic A/B setting is untouched.
+    QString cwKeyerMode() const;
+
 signals:
     void micLevelChanged(int level);  // slider value 0-100
+    void cwKeyerModeChanged(const QString& mode);
 
     // Local CW sidetone — generated client-side by AudioEngine, independent
     // of the radio's DAX-fed sidetone.  MainWindow connects these to the
@@ -172,6 +178,7 @@ private:
     QPushButton* m_monBtn{nullptr};
     QSlider*     m_monSlider{nullptr};
     QLabel*      m_monLabel{nullptr};
+    QSlider*     m_monPanSlider{nullptr};
 
     // ── ALC gauges (mirrored across both Phone and CW panels) ───────────
     // Both gauges read from the same MeterModel::swAlcChanged source so
@@ -200,6 +207,7 @@ private:
     // Renders the three states of the Hold Delay toggle (off / on-and-holding /
     // on-but-holding-nothing) in style, tooltip and accessible description.
     void updateHoldDelayAffordance();
+    QComboBox*   m_keyerModeCombo{nullptr};
 
     QString m_alcMeterUnit{QStringLiteral("dBFS")};
     float m_compressionMaximumDb{25.0f};

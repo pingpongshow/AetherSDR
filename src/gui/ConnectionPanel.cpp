@@ -838,6 +838,7 @@ ConnectionPanel::ConnectionPanel(QWidget* parent, RemoteDiscovery remoteDiscover
     loginLayout->addRow("Email:", m_emailEdit);
     loginLayout->addRow("Password:", m_passwordEdit);
     m_loginBtn = new QPushButton("Sign In", m_loginForm);
+    m_loginBtn->setAccessibleName("Sign in to SmartLink");
     loginLayout->addRow(QString(), m_loginBtn);
     accountLayout->addWidget(m_loginForm);
 
@@ -886,7 +887,18 @@ ConnectionPanel::ConnectionPanel(QWidget* parent, RemoteDiscovery remoteDiscover
     auto* wanActionRow = new QHBoxLayout(wanActionBar);
     wanActionRow->setContentsMargins(0, 0, 0, 0);
     wanActionRow->setSpacing(10);
+    m_wanTestResultLabel = makeWrappedLabel(QString(), kHintLabelStyle);
+    m_wanTestResultLabel->setVisible(false);
+    m_wanTestResultLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    remoteLayout->addWidget(m_wanTestResultLabel);
     wanActionRow->addStretch();
+    m_wanTestBtn = new QPushButton("Test Connection", wanActionBar);
+    m_wanTestBtn->setAccessibleName("Test SmartLink reachability of the selected radio");
+    m_wanTestBtn->setToolTip(
+        "Ask the SmartLink server to test whether the selected radio is reachable "
+        "from the internet (UPnP, manual port forwarding, NAT hole punch).");
+    m_wanTestBtn->setEnabled(false);
+    wanActionRow->addWidget(m_wanTestBtn);
     m_wanConnectBtn = new QPushButton("Connect Remote Radio", wanActionBar);
     m_wanConnectBtn->setObjectName(QStringLiteral("connectionSmartLinkConnectButton"));
     m_wanConnectBtn->setAccessibleName(tr("Connect selected SmartLink radio"));
@@ -1409,6 +1421,22 @@ ConnectionPanel::ConnectionPanel(QWidget* parent, RemoteDiscovery remoteDiscover
             this, &ConnectionPanel::onWanConnectClicked);
     connect(m_wanDisconnectClientsBtn, &QPushButton::clicked,
             this, &ConnectionPanel::onWanDisconnectClientsClicked);
+    connect(m_wanTestBtn, &QPushButton::clicked,
+            this, &ConnectionPanel::onWanTestClicked);
+    m_wanTestTimeout.setSingleShot(true);
+    m_wanTestTimeout.setInterval(kWanTestTimeoutMs);
+    connect(&m_wanTestTimeout, &QTimer::timeout, this, [this] {
+        if (m_wanTestSerial.isEmpty()) {
+            return;
+        }
+        m_wanTestResultLabel->setText(
+            QStringLiteral("No test result received for %1 — the radio may be offline "
+                           "or SmartLink did not respond.").arg(m_wanTestSerial));
+        applyStyle(m_wanTestResultLabel, QString::fromLatin1(kErrorLabelStyle));
+        m_wanTestResultLabel->setVisible(true);
+        m_wanTestSerial.clear();
+        updateActionState();
+    });
     connect(m_disconnectBtn, &QPushButton::clicked,
             this, &ConnectionPanel::disconnectRequested);
     connect(m_radioList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) {
@@ -2171,6 +2199,12 @@ void ConnectionPanel::updateActionState()
         && m_smartLink->isAuthenticated()
         && m_wanList->currentItem() != nullptr;
     m_wanConnectBtn->setEnabled(smartLinkReady);
+    m_wanTestBtn->setEnabled(m_smartLink && m_smartLink->isConnected()
+                             && m_wanList->currentItem() != nullptr
+                             && m_wanTestSerial.isEmpty());
+    m_wanTestBtn->setText(m_wanTestSerial.isEmpty()
+                              ? QStringLiteral("Test Connection")
+                              : QStringLiteral("Testing..."));
 
     const int wanRow = m_wanList->currentRow();
     const bool remoteClientsAvailable = wanRow >= 0
@@ -2515,6 +2549,70 @@ void ConnectionPanel::onLocalConnectClicked()
     emit connectRequested(info);
 }
 
+void ConnectionPanel::onWanTestClicked()
+{
+    const int row = m_wanList->currentRow();
+    if (!m_smartLink || row < 0 || row >= m_wanRadios.size()) {
+        return;
+    }
+    const QString serial = m_wanRadios[row].serial;
+    if (!m_smartLink->testConnection(serial)) {
+        m_wanTestResultLabel->setText("Not connected to the SmartLink server.");
+        applyStyle(m_wanTestResultLabel, QString::fromLatin1(kErrorLabelStyle));
+        m_wanTestResultLabel->setVisible(true);
+        return;
+    }
+    m_wanTestSerial = serial;
+    m_wanTestResultLabel->setText(
+        QStringLiteral("Testing SmartLink connection to %1...").arg(serial));
+    applyStyle(m_wanTestResultLabel, QString::fromLatin1(kHintLabelStyle));
+    m_wanTestResultLabel->setVisible(true);
+    m_wanTestTimeout.start();
+    updateActionState();
+}
+
+void ConnectionPanel::onWanTestResult(const QString& serial, bool upnpTcp, bool upnpUdp,
+                                      bool fwdTcp, bool fwdUdp, bool holePunch)
+{
+    if (!m_wanTestSerial.isEmpty() && serial == m_wanTestSerial) {
+        m_wanTestTimeout.stop();
+        m_wanTestSerial.clear();
+    }
+
+    const auto yesNo = [](bool ok) {
+        return ok ? QStringLiteral("Yes") : QStringLiteral("No");
+    };
+    QString name = serial;
+    for (const WanRadioInfo& r : m_wanRadios) {
+        if (r.serial == serial && !r.nickname.trimmed().isEmpty()) {
+            name = QStringLiteral("%1 (%2)").arg(r.nickname.trimmed(), serial);
+            break;
+        }
+    }
+    // Summary heuristic: reachable if the UPnP or the manually-forwarded
+    // TCP+UDP port pair works, or the NAT supports hole punching.
+    const bool reachable = (upnpTcp && upnpUdp) || (fwdTcp && fwdUdp) || holePunch;
+    const QString text = QStringLiteral(
+        "SmartLink test for %1: %2\n"
+        "UPnP ports — TCP: %3, UDP: %4\n"
+        "Manual port forwarding — TCP: %5, UDP: %6\n"
+        "NAT supports hole punch: %7")
+        .arg(name,
+             reachable ? QStringLiteral("reachable") : QStringLiteral("NOT reachable"),
+             yesNo(upnpTcp), yesNo(upnpUdp), yesNo(fwdTcp), yesNo(fwdUdp),
+             yesNo(holePunch));
+    m_wanTestResultLabel->setText(text);
+    applyStyle(m_wanTestResultLabel, QString::fromLatin1(reachable ? kInfoLabelStyle : kErrorLabelStyle));
+    m_wanTestResultLabel->setVisible(true);
+
+    for (int i = 0; i < m_wanRadios.size() && i < m_wanList->count(); ++i) {
+        if (m_wanRadios[i].serial == serial) {
+            m_wanList->item(i)->setToolTip(text);
+        }
+    }
+    updateActionState();
+}
+
 void ConnectionPanel::onWanConnectClicked()
 {
     const int row = m_wanList->currentRow();
@@ -2585,6 +2683,9 @@ void ConnectionPanel::setSmartLinkClient(SmartLinkClient* client)
         setAccountLine(QStringLiteral("SmartLink sign-in failed: ") + err, AccountTone::Error);
         updateSmartLinkUi();
     });
+
+    connect(client, &SmartLinkClient::testConnectionResult,
+            this, &ConnectionPanel::onWanTestResult);
 
     connect(client, &SmartLinkClient::radioListReceived, this,
             [this](const QList<WanRadioInfo>& radios) {

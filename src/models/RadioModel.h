@@ -253,6 +253,7 @@ public:
     // never been reported) — false only when another client provably owns
     // the transmitter. See the interlock status parse.
     bool  txOwnedByUs() const { return m_txOwnedByUs; }
+    bool  isTxOwnedByUs() const { return m_txOwnedByUs; }   // fork name, same state
     // True while the local operator is keying a phone/data mode (MOX/PTT/VOX/
     // tune), false for TCI-hardware, DAX, and CW transmits. See
     // operatorTransmitChanged().
@@ -557,6 +558,7 @@ public:
     bool isDiversityAllowed() const {
         return capabilitiesFor(m_model).isDiversityAllowed;
     }
+    bool diversityAllowed() const { return isDiversityAllowed(); }   // fork name
 
     // Max panadapters supported by this radio model.  Panadapter capacity
     // tracks the radio's SCU/slice capacity (identical across every current
@@ -1487,6 +1489,22 @@ signals:
     void autoAgcThresholdAvailabilityChanged();
     void panNoiseFloorRangeAvailabilityChanged();
     void connectionStateChanged(bool connected);
+    // ── Fork additions (observational; none of these keys or sends anything) ──
+    // Request from a CAT/TCI client to enter or leave split on rxSliceId.
+    // txFreqMhz > 0 overrides the default split offset for the new TX slice.
+    // Split owns a second slice and VFO badges, so MainWindow performs it.
+    void splitRequested(int rxSliceId, bool on, double txFreqMhz);
+    // Fork name for cwKeyDownChanged (forwarded 1:1 in the constructor).
+    void localCwKeyChanged(bool down);
+    // An accepted local CW key state changed (m_cwKeyActive edge). With the
+    // local iambic keyer this follows each element, not the whole squeeze.
+    void localCwActivityChanged(bool active);
+    // Auto-reconnect progress, for the connection status UI. attempt is
+    // 1-based. maxAttempts is 0: upstream's retry loop has no cap, so
+    // reconnectAbandoned is declared for fork consumers but never emitted.
+    void reconnectScheduled(int attempt, int maxAttempts, int delayMs);
+    void reconnectAttemptStarted(int attempt, int maxAttempts);
+    void reconnectAbandoned(int attempts);
     void tuneOutputControlChanged();
     // Per-pan transmit permission changed. Consumers use the pan id to update
     // each slice sharing that pan without inferring anything from TX ownership.
@@ -3220,6 +3238,7 @@ private:
     // while the radio is still booting and would otherwise spam the UI.
     bool      m_rebootInProgress{false};
     QTimer    m_reconnectTimer;
+    int       m_reconnectAttempt{0};   // fork: progress counter for reconnect* signals
     // RFC #4603 PR 3: debounces operatingStateChanged into one store write.
     // The companion max-wait timer guarantees a sustained burst (continuous
     // tuning) still stores at least every interval; the disconnect path

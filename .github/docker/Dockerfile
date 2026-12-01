@@ -34,6 +34,8 @@ RUN apt-get update && apt-get install -y \
     libgl1-mesa-dev \
     libasound2-dev \
     libfftw3-dev \
+    # Fork: codec2 for the classic FreeDV 700D/700E/1600 modes (ENABLE_CODEC2).
+    libcodec2-dev \
     librtlsdr-dev \
     libhidapi-dev \
     portaudio19-dev \

@@ -66,12 +66,14 @@ namespace AetherSDR {
 static void radeTextCallbackFn(rade_text_t, const char *txt, int len, void *state)
 {
     auto *engine = static_cast<RADEEngine*>(state);
-    emit engine->eooCallsignReceived(QString::fromUtf8(txt, len));
+    const QString callsign = QString::fromUtf8(txt, len);
+    emit engine->eooCallsignReceived(callsign);
+    emit engine->textReceived(callsign);   // DigitalVoiceEngine interface
 }
 #endif
 
 RADEEngine::RADEEngine(QObject* parent)
-    : QObject(parent)
+    : DigitalVoiceEngine(parent)
 {}
 
 RADEEngine::~RADEEngine()
@@ -109,19 +111,26 @@ bool RADEEngine::start()
     m_fargan = fargan;
     m_farganWarmedUp = false;
 
-    // Create resamplers
-    m_down24to8  = std::make_unique<Resampler>(24000, 8000);
+    // Create resamplers. The RX pair and the mic downsampler use the
+    // low-latency voice profile: r8brain's 24-bit defaults hold back ~297 ms
+    // per 8 kHz stage and ~148 ms per 16 kHz stage (about 0.45 s of extra RX
+    // delay end to end); the voice profile is ~16 ms / ~8 ms and keeps the
+    // modem band (< 3 kHz) and 16 kHz speech flat.
+    constexpr Resampler::Profile kProfile = Resampler::Profile::LowLatencyVoice;
+    m_down24to8  = std::make_unique<Resampler>(24000, 8000, 4096, kProfile);
     // ReqTransBand=45 (max, ~42 taps, ~5ms FIR) instead of default 2.0 (~950 taps, ~118ms).
     // RADE occupies 750-2200 Hz so the wider transition band is safe, and the short FIR
     // clears within the 60ms silence tail so the EOO pilot frame reaches the far-end
     // correlator intact (Prong A confirmed default band drops Dtmax12 below threshold).
     m_up8to24    = std::make_unique<Resampler>(8000, 24000, 4096, 45.0);
-    m_down24to16 = std::make_unique<Resampler>(24000, 16000);
-    m_up16to24   = std::make_unique<Resampler>(16000, 24000);
+    m_down24to16 = std::make_unique<Resampler>(24000, 16000, 4096, kProfile);
+    m_up16to24   = std::make_unique<Resampler>(16000, 24000, 4096, kProfile);
 
     m_txAccum.clear();
     m_txFeatAccum.clear();
     m_rxAccum.clear();
+    m_rxFeatAccum.clear();
+    m_rxOutAccum.clear();
     m_synced = false;
 
     m_radeText = rade_text_create();
@@ -168,6 +177,8 @@ void RADEEngine::stop()
     m_txAccum.clear();
     m_txFeatAccum.clear();
     m_rxAccum.clear();
+    m_rxFeatAccum.clear();
+    m_rxOutAccum.clear();
     m_synced = false;
     m_farganWarmedUp = false;
     m_eooRequested = false;
@@ -233,6 +244,22 @@ void RADEEngine::setEooRequested(bool requested, quint64 requestId)
     Q_UNUSED(requested);
     Q_UNUSED(requestId);
 #endif
+}
+
+void RADEEngine::setTxText(const QString& text)
+{
+    setTxCallsign(text);
+}
+
+void RADEEngine::requestEndOfOver()
+{
+#ifdef HAVE_RADE
+    if (m_rade && !m_eooRequested && !m_eooFinished) {
+        setEooRequested(true, m_eooRequestId);
+        return;   // endOfOverSent() follows eooFinished()
+    }
+#endif
+    emit endOfOverSent();
 }
 
 void RADEEngine::setTxCallsign(const QString& callsign)
@@ -402,6 +429,7 @@ void RADEEngine::feedTxAudio(const QByteArray& pcm, const TxCoordinator::Context
         m_eooSent = true;
         m_eooFinished = true;
         emit eooFinished(m_eooRequestId);
+        emit endOfOverSent();   // DigitalVoiceEngine interface
         qCDebug(lcRade) << "RADEEngine: EOO transmission complete — eooFinished emitted";
     }
 #else
@@ -413,7 +441,10 @@ void RADEEngine::feedRxAudio(int channel, const QByteArray& pcm)
 {
 #ifdef HAVE_RADE
     if (!m_rade || !m_fargan) return;
-    if (channel != 1) return;  // only process DAX channel 1
+    // No channel filter here: the caller forwards only the RADE slice's DAX
+    // channel. A hard-coded "channel 1" made RADE silent on a slice assigned
+    // to any other DAX channel.
+    Q_UNUSED(channel);
     auto* fargan = static_cast<FARGANState*>(m_fargan);
 
     QByteArray speech16k;

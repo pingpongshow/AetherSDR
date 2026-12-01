@@ -76,7 +76,8 @@ public:
     // Device management
     QStringList availablePorts() const;
     bool openPort(int portIndex);
-    bool openPortByName(const QString& portName);
+    // quiet=true suppresses portError when the device is absent (hotplug retries).
+    bool openPortByName(const QString& portName, bool quiet = false);
     void closePort();
     bool isOpen() const;
     QString currentPortName() const { return m_portName; }

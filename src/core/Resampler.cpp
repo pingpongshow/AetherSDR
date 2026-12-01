@@ -17,6 +17,36 @@ Resampler::Resampler(double srcRate, double dstRate, int maxBlockSamples, double
     prewarm();
 }
 
+namespace {
+
+std::unique_ptr<r8b::CDSPResampler> makeProfileResampler(double srcRate, double dstRate,
+                                                         int maxBlockSamples,
+                                                         Resampler::Profile profile)
+{
+    if (profile == Resampler::Profile::LowLatencyVoice) {
+        constexpr double kTransBandPct = 10.0;
+        constexpr double kStopBandDb = 100.0;
+        return std::make_unique<r8b::CDSPResampler>(srcRate, dstRate, maxBlockSamples,
+                                                    kTransBandPct, kStopBandDb,
+                                                    r8b::fprLinearPhase);
+    }
+    return std::make_unique<r8b::CDSPResampler24>(srcRate, dstRate, maxBlockSamples);
+}
+
+} // namespace
+
+Resampler::Resampler(double srcRate, double dstRate, int maxBlockSamples, Profile profile)
+    : m_srcRate(srcRate)
+    , m_dstRate(dstRate)
+    , m_maxBlockSamples(std::max(1, maxBlockSamples))
+    , m_profile(profile)
+    , m_resampler(makeProfileResampler(srcRate, dstRate, m_maxBlockSamples, profile))
+    , m_groupDelayInputFrames(m_resampler->getInLenBeforeOutPos(0))
+{
+    m_inBuf.reserve(static_cast<size_t>(m_maxBlockSamples));
+    prewarm();
+}
+
 Resampler::~Resampler() = default;
 
 QByteArray Resampler::process(const float* in, int numSamples)

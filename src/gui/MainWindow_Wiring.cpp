@@ -89,6 +89,11 @@
 #include "core/SpotCommandPolicy.h"
 #include "core/WaterfallRate.h"
 #include "core/SpotModeResolver.h"
+// ── Fork: WSJT-X reply-on-spot-click, rotator turn-to-spot, band-map annotations ──
+#include "core/ContestEngine.h"
+#include "core/WsjtxUdpServer.h"
+#include "mainwindow/StationToolsController.h"
+// ── end Fork ──
 #include "core/LogManager.h"
 #include "core/ThemeManager.h"
 #ifdef HAVE_RADE
@@ -4039,7 +4044,8 @@ int MainWindow::cloneDisplaySettingsToAllPans(PanadapterApplet* source)
                 dst->wfBlankerEnabled(), dst->wfBlankerThreshold(),
                 dst->backgroundOpacity(), dst->freqGridSpacing(),
                 dst->backgroundFillColor(), dst->freqScaleFontPt(),
-                dst->fftSmoothing(), dst->fftDecombHz());
+                dst->fftSmoothing(), dst->fftDecombHz(),
+                dst->showCursorFreq());   // Fork: keep the Cursor toggle in step
         }
         ++cloned;
     }
@@ -4989,10 +4995,25 @@ void MainWindow::wirePanadapter(PanadapterApplet* applet)
                     : spot.addedMs;
             }
             QColor dxccCol;
-            if (m_dxccProvider.isEnabled() && spot.source != "Memory")
+            QString comment = spot.comment;
+            // ── Fork: logbook/contest band-map annotation (dupe / new mult /
+            // worked) replaces the DXCC colour while LogbookSpotAnnotations is on.
+            const bool bandMapAnnotated =
+                spot.source != "Memory" && m_toolsCtl && m_toolsCtl->spotAnnotationsEnabled();
+            if (bandMapAnnotated) {
+                const SpotAnnotation ann = m_toolsCtl->annotateSpot(spot);
+                if (ann.color.isValid()) {
+                    dxccCol = ann.color;
+                }
+                if (!ann.label.isEmpty()) {
+                    comment = ann.label + (comment.isEmpty() ? QString() : " · " + comment);
+                }
+            }
+            // ── end Fork ──
+            if (!bandMapAnnotated && m_dxccProvider.isEnabled() && spot.source != "Memory")
                 dxccCol = m_dxccProvider.colorForSpot(spot.callsign, spot.rxFreqMhz, spot.mode);
             markers.append({spot.index, spot.callsign, spot.rxFreqMhz, spot.color, spot.mode,
-                            dxccCol, spot.source, spot.spotterCallsign, spot.comment, tsMs,
+                            dxccCol, spot.source, spot.spotterCallsign, comment, tsMs,
                             spot.backgroundColor});
         }
         swGuard->setSpotMarkers(markers);
@@ -5082,6 +5103,10 @@ void MainWindow::wirePanadapter(PanadapterApplet* applet)
             Qt::UniqueConnection);
     connect(menu, &SpectrumOverlayMenu::showGridChanged,
             sw, &SpectrumWidget::setShowGrid,
+            Qt::UniqueConnection);
+    // ── Fork: Display panel "Cursor" toggle (frequency label at the cursor) ──
+    connect(menu, &SpectrumOverlayMenu::cursorFreqLabelChanged,
+            sw, &SpectrumWidget::setShowCursorFreq,
             Qt::UniqueConnection);
     connect(menu, &SpectrumOverlayMenu::freqGridSpacingChanged,
             sw, &SpectrumWidget::setFreqGridSpacing,
@@ -5501,7 +5526,8 @@ void MainWindow::wirePanadapter(PanadapterApplet* applet)
         menu->syncExtraDisplaySettings(sw->wfBlankerEnabled(),
             sw->wfBlankerThreshold(), sw->backgroundOpacity(),
             sw->freqGridSpacing(), c, sw->freqScaleFontPt(), sw->fftSmoothing(),
-            sw->fftDecombHz());
+            sw->fftDecombHz(),
+            sw->showCursorFreq());   // Fork: keep the Cursor toggle in step
     });
     connect(menu, &SpectrumOverlayMenu::displaySettingsReset,
             this, [this, applet, sw, menu] {
@@ -5883,6 +5909,20 @@ void MainWindow::wirePanadapter(PanadapterApplet* applet)
     restoreViewLockForPan(applet->panId());
     refreshSliceLinkUi();
 
+    // ── Fork: spot context menu "Turn rotator to …" (short/long path) ──
+    connect(sw, &SpectrumWidget::rotatorTurnRequested, this,
+            [this](const QString& call, const QString& comment, bool longPath) {
+        if (m_toolsCtl) {
+            m_toolsCtl->turnRotatorToCallsign(call, comment, longPath);
+        }
+    });
+    // ── Fork: pan title-bar maximize button (PanadapterStack::toggleMaximize).
+    // UniqueConnection: wirePanadapter() can run more than once per applet, and
+    // a doubled toggle would maximize then immediately restore.
+    connect(applet, &PanadapterApplet::maximizeRequested,
+            m_panStack, &PanadapterStack::toggleMaximize, Qt::UniqueConnection);
+    // ── end Fork ──
+
     // ── Spot trigger — notify the radio/TCI clients when a spot label is clicked (#341)
     connect(sw, &SpectrumWidget::spotTriggered, this, [this, applet](int spotIndex) {
         const auto& spots = m_radioModel.spotModel().spots();
@@ -5895,6 +5935,20 @@ void MainWindow::wirePanadapter(PanadapterApplet* applet)
                 activateMemorySpot(memoryIndex, applet->panId());
             return;
         }
+
+        // ── Fork: spots placed by the WSJT-X UDP server are client-side only.
+        // A click asks WSJT-X to answer that decode (as if double-clicked in
+        // its Band Activity window). AetherSDR never keys TX here; whether to
+        // transmit is WSJT-X's own decision. Matched by the server's id range,
+        // not by source name: upstream's WsjtxClient spots also say "WSJT-X".
+        if (spotIndex >= WsjtxUdpServer::kSpotIdBase
+            && spotIndex < WsjtxUdpServer::kSpotIdBase + WsjtxUdpServer::kSpotIdSpan) {
+            if (WsjtxUdpServer* ws = wsjtxServer()) {
+                ws->replyToSpot(spotIndex);
+            }
+            return;
+        }
+        // ── end Fork ──
 
         auto* s = preferredMemorySlice(applet->panId());
         const bool tciSpot = it->source.compare(QStringLiteral("TCI"), Qt::CaseInsensitive) == 0;

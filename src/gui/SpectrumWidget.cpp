@@ -31,6 +31,7 @@
 #include "SliceColorManager.h"
 #include "SliceLabel.h"
 #include "SpotLabelPolicy.h"
+#include "core/WsjtxUdpServer.h"
 #include "core/EibiClient.h"
 #include "core/backends/NoiseFloorAutoAdjustGate.h"
 #include "NoiseFloorEstimator.h"
@@ -816,6 +817,8 @@ const char* wfSchemeToken(WfColorScheme s)
     case WfColorScheme::Plasma:    return "color.waterfall.colormap.plasma";
     case WfColorScheme::Purple:    return "color.waterfall.colormap.purple";
     case WfColorScheme::Glacier:   return "color.waterfall.colormap.glacier";
+    case WfColorScheme::Viridis:   return "color.waterfall.colormap.viridis";
+    case WfColorScheme::Cividis:   return "color.waterfall.colormap.cividis";
     default:                       return "color.waterfall.colormap.default";
     }
 }
@@ -856,6 +859,16 @@ void rebuildWfStopsCacheFromTheme()
         }
         // Fallback so a missing/malformed token still produces a usable
         // black→white ramp instead of a divide-by-zero on the first paint.
+        // Fork schemes carry their own ramp (matplotlib-derived) so they work
+        // with themes that do not define a token for them.
+        if (v.size() < 2 && static_cast<WfColorScheme>(i) == WfColorScheme::Viridis) {
+            v = { {0.00f, 68, 1, 84}, {0.25f, 59, 82, 139}, {0.50f, 33, 145, 140},
+                  {0.75f, 94, 201, 98}, {1.00f, 253, 231, 37} };
+        }
+        if (v.size() < 2 && static_cast<WfColorScheme>(i) == WfColorScheme::Cividis) {
+            v = { {0.00f, 0, 32, 76}, {0.25f, 0, 67, 88}, {0.50f, 87, 120, 109},
+                  {0.75f, 165, 173, 95}, {1.00f, 255, 233, 69} };
+        }
         if (v.size() < 2)
             v = { {0.0f, 0, 0, 0}, {1.0f, 255, 255, 255} };
         if (!sameWfStops(v, c.stops[i])) {
@@ -878,6 +891,17 @@ quint64 wfStopsCacheGeneration()
 }
 
 } // namespace
+
+// Fork: spots placed by the WSJT-X UDP server answer a click with a WSJT-X
+// Reply (MainWindow handles spotTriggered) instead of retuning the slice —
+// WSJT-X would follow the retune over CAT and move its dial off the decode.
+// Matched by the server's id range, as MainWindow does: upstream's own
+// WsjtxClient spots share the "WSJT-X" source name and keep click-to-tune.
+static bool isWsjtxReplySpotId(int spotId)
+{
+    return spotId >= WsjtxUdpServer::kSpotIdBase
+        && spotId < WsjtxUdpServer::kSpotIdBase + WsjtxUdpServer::kSpotIdSpan;
+}
 
 const WfGradientStop* wfSchemeStops(WfColorScheme scheme, int& count)
 {
@@ -2705,6 +2729,7 @@ void SpectrumWidget::loadSettings()
     m_wfColorScheme  = static_cast<WfColorScheme>(
         std::clamp(s.value(settingsKey("DisplayWfColorScheme"), "0").toInt(),
                    0, static_cast<int>(WfColorScheme::Count) - 1));
+    m_showCursorFreq = s.value(settingsKey("CursorFreqLabel"), "False").toString() == "True";
     // Principle V: the 3D view's controls live in one owned object. The legacy
     // flat Display3DGain key is grandfathered and only seeds the first load.
     loadDisplay3DSettings(s.value(settingsKey("Display3DGain"), "70").toInt());
@@ -2747,7 +2772,7 @@ void SpectrumWidget::loadSettings()
             m_dssGain, m_fftLineColor, m_dssRowSpanPct);
         m_overlayMenu->syncExtraDisplaySettings(m_wfBlankerEnabled,
             m_wfBlankerThreshold, m_bgOpacity, m_freqGridSpacingKhz, m_bgFillColor,
-            m_freqScaleFontPt, m_fftSmoothing, m_fftDecombHz);
+            m_freqScaleFontPt, m_fftSmoothing, m_fftDecombHz, m_showCursorFreq);
     }
     // Refresh the noise-floor target so the slider position takes effect
     // even when the overlay menu is built but not yet shown.
@@ -4169,7 +4194,9 @@ bool SpectrumWidget::captureNoiseFloorTargetFromCurrentScale(bool notify, bool p
 
 bool SpectrumWidget::updateNoiseFloorBaseline(const QVector<float>& bins, bool forceBaseline)
 {
-    if (!m_noiseFloorEnable || m_transmitting || bins.isEmpty()) return false;
+    // Playback: the recording carries its own dBm range; never re-level it
+    // (or command the radio) from recorded bins.
+    if (!m_noiseFloorEnable || m_transmitting || m_playbackMode || bins.isEmpty()) return false;
 
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     if (m_pendingDbmRangeEcho
@@ -5383,7 +5410,9 @@ void SpectrumWidget::updateWaterfallMsPerRowFromHistory()
         // m_wfMsPerRow itself, so re-locking waits while fallback or TX pacing
         // is active. Backend-derived rows delivered by updateWaterfallRow()
         // use the independent row cadence, just like Flex tiles.
-        const bool rowsPacedByScale = m_transmitting || m_waterfallFallbackActive;
+        // Playback runs at 1-8x, so wall-clock calibration would be wrong there.
+        const bool rowsPacedByScale = m_transmitting || m_waterfallFallbackActive
+            || m_playbackMode;
         WaterfallTimeScaleLock lock{m_wfTimeScaleLocked, m_wfTimeScaleDriftSamples};
         const bool adopt = waterfallTimeScaleShouldAdopt(
             lock, m_wfMsPerRow, measured, estimate, rowsPacedByScale);
@@ -6910,6 +6939,128 @@ QRect SpectrumWidget::waterfallLiveButtonRect(const QRect& wfRect) const
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ─── Recording playback mode (fork) ──────────────────────────────────────
+
+void SpectrumWidget::setShowCursorFreq(bool on)
+{
+    m_showCursorFreq = on;
+    auto& s = AppSettings::instance();
+    s.setValue(settingsKey("CursorFreqLabel"), on ? "True" : "False");
+    s.save();
+    markOverlayDirty();
+    update();
+}
+
+void SpectrumWidget::setPlaybackMode(bool on, const QString& label)
+{
+    if (on == m_playbackMode) {
+        if (on) { setPlaybackLabel(label); }
+        return;
+    }
+    if (on) {
+        // Stash the live view so it can be restored exactly on exit.
+        if (m_panCenterAnim && m_panCenterAnim->state() != QAbstractAnimation::Stopped) {
+            m_panCenterAnim->stop();
+            m_centerMhz = m_panCenterTarget;
+        }
+        m_liveCenterMhz    = m_centerMhz;
+        m_liveBandwidthMhz = m_bandwidthMhz;
+        m_liveMaxDbm       = m_refLevel;
+        m_liveMinDbm       = m_refLevel - m_dynamicRange;
+        m_playbackMode     = true;
+        m_playbackLabel    = label;
+        clearDisplay();                 // also drops the native-waterfall latch
+    } else {
+        m_playbackMode = false;
+        m_playbackLabel.clear();
+        clearDisplay();
+        // Confirmed observation: these are the radio's own last-reported values,
+        // so they must not be deferred behind a drag or settle window.
+        if (m_liveBandwidthMhz > 0.0) {
+            setFrequencyRangeInternal(m_liveCenterMhz, m_liveBandwidthMhz, false, true);
+        }
+        if (m_liveMaxDbm > m_liveMinDbm) {
+            setDbmRange(m_liveMinDbm, m_liveMaxDbm);
+        }
+    }
+    // The zoom buttons send radio-bound requests. Leaving playback hands them
+    // back to upstream's own availability rules.
+    if (on) {
+        for (QPushButton* b : {m_zoomSegBtn, m_zoomBandBtn, m_zoomOutBtn, m_zoomInBtn}) {
+            if (b) { b->setEnabled(false); }
+        }
+    } else {
+        setBandSegmentZoomAvailable(m_bandSegZoomAvailable, m_bandSegZoomNativeSpan,
+                                    m_bandSegZoomBlockedReason);
+        setSpanControlPlacement(m_spanControlLive, m_spanControlRadioWide, m_spanControlFixed);
+    }
+    markOverlayDirty();
+    update();
+}
+
+void SpectrumWidget::setPlaybackLabel(const QString& label)
+{
+    if (label == m_playbackLabel) { return; }
+    m_playbackLabel = label;
+    markOverlayDirty();
+    update();
+}
+
+void SpectrumWidget::playbackSpectrum(const QVector<float>& binsDbm)
+{
+    if (!m_playbackMode) { return; }
+    m_playbackFeeding = true;
+    updateSpectrum(binsDbm);
+    m_playbackFeeding = false;
+}
+
+void SpectrumWidget::playbackWaterfallRow(const QVector<float>& bins, double lowFreqMhz,
+                                          double highFreqMhz, quint32 timecode)
+{
+    if (!m_playbackMode) { return; }
+    m_playbackFeeding = true;
+    updateWaterfallRow(bins, lowFreqMhz, highFreqMhz, timecode);
+    m_playbackFeeding = false;
+}
+
+void SpectrumWidget::playbackFrequencyRange(double centerMhz, double bandwidthMhz)
+{
+    if (!m_playbackMode) { return; }
+    m_playbackFeeding = true;
+    setFrequencyRangeInternal(centerMhz, bandwidthMhz, false, true);
+    m_playbackFeeding = false;
+}
+
+void SpectrumWidget::playbackDbmRange(float minDbm, float maxDbm)
+{
+    if (!m_playbackMode) { return; }
+    m_playbackFeeding = true;
+    setDbmRange(minDbm, maxDbm);
+    m_playbackFeeding = false;
+}
+
+void SpectrumWidget::drawPlaybackBadge(QPainter& p, const QRect& specRect)
+{
+    if (!m_playbackMode) { return; }
+    const QString text = m_playbackLabel.isEmpty() ? QStringLiteral("PLAYBACK") : m_playbackLabel;
+    p.save();
+    QFont f = p.font();
+    f.setPointSize(11);
+    f.setBold(true);
+    p.setFont(f);
+    const QFontMetrics fm(f);
+    const int tw = fm.horizontalAdvance(text) + 16;
+    const int th = fm.height() + 6;
+    const QRect box(specRect.center().x() - tw / 2, specRect.top() + 6, tw, th);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0xc0, 0x40, 0x20, 210));
+    p.drawRoundedRect(box, 4, 4);
+    p.setPen(QColor(0xff, 0xff, 0xff));
+    p.drawText(box, Qt::AlignCenter, text);
+    p.restore();
+}
+
 void SpectrumWidget::clearDisplay()
 {
     if (m_panGeometryConfirmationRequired) { cancelPanGeometryRequests(); }
@@ -8044,6 +8195,12 @@ void SpectrumWidget::setFrequencyRangeInternal(double centerMhz, double bandwidt
                                                bool animateSmallNudges,
                                                bool confirmedObservation)
 {
+    if (m_playbackMode && !m_playbackFeeding) {
+        // Live pan moved during playback: remember it for restore on exit.
+        m_liveCenterMhz = centerMhz;
+        m_liveBandwidthMhz = bandwidthMhz;
+        return;
+    }
     m_traceCapture.noteRangeObserved(centerMhz, bandwidthMhz);
     if (centerMhz == m_centerMhz && bandwidthMhz == m_bandwidthMhz)
         return;
@@ -8249,6 +8406,11 @@ void SpectrumWidget::setSpectrumFrac(float f)
 
 void SpectrumWidget::setDbmRange(float minDbm, float maxDbm)
 {
+    if (m_playbackMode && !m_playbackFeeding) {
+        m_liveMinDbm = minDbm;
+        m_liveMaxDbm = maxDbm;
+        return;
+    }
     if (m_transmitting && txWaterfallAffectsThisPan()) {
         if (!m_txDbmRangeFrozen)
             beginTxDbmRangeFreeze();
@@ -8930,6 +9092,7 @@ void SpectrumWidget::setSliceInfo(int sliceId, bool isTxSlice)
 void SpectrumWidget::updateSpectrum(const QVector<float>& binsDbm, const SpectrumDecodeScale& decodeScale,
                                     bool heldForPresentation)
 {
+    if (m_playbackMode && !m_playbackFeeding) { return; }  // live feed suspended
     ++m_fftFrameSequence;
     PerfUpdateScope perfScope(PerfUpdateScope::Kind::Panadapter);
     m_panStats.updateSpectrumCalls++;
@@ -9144,6 +9307,7 @@ void SpectrumWidget::updateWaterfallRow(const QVector<float>& binsIntensity,
                                         double lowFreqMhz, double highFreqMhz,
                                         quint32 timecode, bool coherentSpectrumCoverage)
 {
+    if (m_playbackMode && !m_playbackFeeding) { return; }  // live feed suspended
     PerfUpdateScope perfScope(PerfUpdateScope::Kind::Waterfall);
     // Native waterfall tiles carry intensity values (int16/128.0f, ~96-120 on HF).
     if (binsIntensity.isEmpty()) return;
@@ -10354,7 +10518,7 @@ void SpectrumWidget::mousePressEvent(QMouseEvent* ev)
             if (hr.rect.contains(pos)) {
                 if (hr.markerIndex >= 0 && hr.markerIndex < m_spotMarkers.size()) {
                     const auto& marker = m_spotMarkers[hr.markerIndex];
-                    if (marker.source == "Memory") {
+                    if (marker.source == "Memory" || isWsjtxReplySpotId(marker.index)) {
                         emit spotTriggered(marker.index);
                     } else {
                         emit frequencyClicked(hr.freqMhz);
@@ -10823,6 +10987,25 @@ void SpectrumWidget::mousePressEvent(QMouseEvent* ev)
             actions.remove = [this](int id) { emit spotRemoveRequested(id); };
             SpotLabelPolicy::addSpotLabelActions(menu, this, hit.menu, hit.spotId,
                                                  hit.callsign, hit.freqMhz, actions);
+            // Fork: point the antenna rotator at the spotted station. The
+            // comment rides along because it may carry a grid locator.
+            if (!hit.callsign.isEmpty()) {
+                QString spotComment;
+                for (const SpotMarker& sm : m_spotMarkers) {
+                    if (sm.index == hit.spotId && sm.callsign == hit.callsign) {
+                        spotComment = sm.comment;
+                        break;
+                    }
+                }
+                const QString call = hit.callsign;
+                menu.addSeparator();
+                menu.addAction(tr("Turn Rotator to %1 (SP)").arg(call), this,
+                    [this, call, spotComment]{
+                        emit rotatorTurnRequested(call, spotComment, false); });
+                menu.addAction(tr("Turn Rotator to %1 (LP)").arg(call), this,
+                    [this, call, spotComment]{
+                        emit rotatorTurnRequested(call, spotComment, true); });
+            }
         }
         // TNF context menu (when clicking on a TNF marker)
         else if (hitTnf >= 0) {
@@ -11393,6 +11576,9 @@ void SpectrumWidget::applyPanDragCenter(double newCenterMhz, bool force)
     if (!std::isfinite(newCenterMhz) || m_viewLocked) {
         return;
     }
+    // Fork: never drag the pan's low edge below 0 Hz (the waterfall tile for
+    // such a frame rendered as a solid colour). The zoom path already clamps.
+    newCenterMhz = std::max(newCenterMhz, m_bandwidthMhz / 2.0);
 
     bool needsDeferredFlush = false;
     if (!panGeometryConfirmationRequired()) {
@@ -12420,6 +12606,22 @@ bool SpectrumWidget::event(QEvent* ev)
         setMouseTracking(true);
     }
 
+    // Playback (fork): swallow every input that could emit a radio-bound
+    // request (click/drag-to-tune, wheel tune/zoom, pinch zoom, dBm drag).
+    if (m_playbackMode) {
+        switch (ev->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::Wheel:
+        case QEvent::NativeGesture:
+            ev->accept();
+            return true;
+        default:
+            break;
+        }
+    }
+
     if (ev->type() == QEvent::NativeGesture) {
         auto* ge = static_cast<QNativeGestureEvent*>(ev);
         if (ge->gestureType() == Qt::ZoomNativeGesture) {
@@ -12733,7 +12935,7 @@ void SpectrumWidget::wheelEvent(QWheelEvent* ev)
     // the destination, which would cause an alignment artifact on the first
     // scroll (e.g. step=500 Hz at .100 MHz → effective 400 Hz jump).
     const double baseMhz = snapToStep(vfoMhz, m_stepHz);
-    const double newMhz  = baseMhz + steps * m_stepHz / 1e6;
+    const double newMhz  = std::max(0.0, baseMhz + steps * m_stepHz / 1e6);
     emit incrementalTuneRequested(newMhz);
     ev->accept();
 }
@@ -15273,6 +15475,7 @@ void SpectrumWidget::renderGpuFrame(QRhiCommandBuffer* cb,
             drawSliceMarkers(frequencyPainter, specRect, wfRect);
             drawWsjtxMarkers(frequencyPainter, specRect, wfRect);
             drawOffScreenSlices(frequencyPainter, specRect);
+            drawPlaybackBadge(frequencyPainter, specRect);
             frequencyPainter.end();
             m_overlayFrequencyDirty = false;
             m_overlayFrequencyNeedsUpload = true;
@@ -16352,6 +16555,7 @@ void SpectrumWidget::paintEvent(QPaintEvent* ev)
     drawWsjtxMarkers(p, specRect, wfRect);  // CPU path: GPU path adds this in renderGpuFrame()
     drawSmartMtrValueLabels(p);
     drawOffScreenSlices(p, specRect);
+    drawPlaybackBadge(p, specRect);
 
     // dB-axis overlays don't map onto the 3D surface (see GPU path) — suppress.
     if (!is3D) {
@@ -17959,7 +18163,7 @@ void SpectrumWidget::showSpotClusterPopup(const SpotCluster& cluster, const QPoi
             text += "  " + spot.mode;
         auto* action = menu->addAction(text);
         connect(action, &QAction::triggered, this, [this, spot] {
-            if (spot.source == "Memory") {
+            if (spot.source == "Memory" || isWsjtxReplySpotId(spot.index)) {
                 emit spotTriggered(spot.index);
             } else {
                 emit frequencyClicked(spot.freqMhz);

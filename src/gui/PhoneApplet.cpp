@@ -588,7 +588,28 @@ void PhoneApplet::setTransmitModel(TransmitModel* model)
     if (!model) return;
 
     connect(model, &TransmitModel::phoneStateChanged, this, &PhoneApplet::syncFromModel);
+    connect(model, &TransmitModel::txPermissionsChanged, this, &PhoneApplet::syncPermissions);
     syncFromModel();
+    syncPermissions();
+}
+
+void PhoneApplet::syncPermissions()
+{
+    if (!m_model) {
+        return;
+    }
+    // Radio-imposed TX filter lockout (tx_filter_changes_allowed=0)
+    const bool allowed = m_model->txFilterChangesAllowed();
+    const QString tip = allowed
+        ? QString()
+        : QStringLiteral("Disabled \u2014 the radio does not currently allow TX filter changes "
+                         "(tx_filter_changes_allowed=0)");
+    for (QWidget* w : {static_cast<QWidget*>(m_lowCutDown), static_cast<QWidget*>(m_lowCutUp),
+                       static_cast<QWidget*>(m_lowCutLabel), static_cast<QWidget*>(m_highCutDown),
+                       static_cast<QWidget*>(m_highCutUp), static_cast<QWidget*>(m_highCutLabel)}) {
+        w->setEnabled(allowed);
+        w->setToolTip(tip);
+    }
 }
 
 void PhoneApplet::syncFromModel()

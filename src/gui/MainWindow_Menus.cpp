@@ -685,6 +685,8 @@ void MainWindow::buildMenuBar()
 #endif
         if (!wasFresh || !m_spotHubDialog) return;
         auto* dlg = m_spotHubDialog.data();
+        // ── Fork: "Digital" tab fed by digital-mode reception reports ──
+        dlg->setDigitalSpotClient(m_digitalSpotClient);
         dlg->setTotalSpots(m_radioModel.spotModel().spots().size());
         // Live preview: refresh spots on every display settings change
         auto refreshSpots = [this]() {
@@ -837,6 +839,15 @@ void MainWindow::buildMenuBar()
         });
         connect(dlg, &QDialog::finished, this, refreshSpots);  // refresh on close
     });
+    // ── Fork: WSJT-X / JTDX UDP message server panel ──
+    {
+        auto* wsjtxLinkAction = settingsMenu->addAction("WSJT-X / JTDX Link...");
+        wsjtxLinkAction->setMenuRole(QAction::NoRole);
+        connect(wsjtxLinkAction, &QAction::triggered, this, [this] {
+            showWsjtxPanel();
+        });
+    }
+    // ── end Fork ──
     auto* multiFlexAction = settingsMenu->addAction("multiFLEX...");
     m_multiFlexAction = multiFlexAction;   // hidden by applyCapabilitiesToUi()
                                            // on every non-Flex family
@@ -1096,6 +1107,10 @@ void MainWindow::buildMenuBar()
         }
     });
 #endif
+
+    // ── Fork: G2 — "Slice Audio Routing…" / "DAX Audio Devices…" ──
+    buildForkAudioMenu(settingsMenu);
+    // ── end Fork: G2 ──
 
     // "Low-Latency DAX (FreeDV)" menu retired in v0.8.19 — the toggle
     // it used to drive is now applied automatically by RADE mode, since
@@ -1685,6 +1700,14 @@ void MainWindow::buildMenuBar()
     toolsMenu->addSeparator();
     toolsMenu->addAction(netSchedulerAction);
     toolsMenu->addAction(memoryAction);
+    // ── Fork: Scanner window (memory / range scanner) ──
+    {
+        auto* scannerAction = toolsMenu->addAction("Scanner...");
+        connect(scannerAction, &QAction::triggered, this, [this] {
+            showScannerPanel();
+        });
+    }
+    // ── end Fork ──
     toolsMenu->addAction(waveformsAct);
 
     // Wideband converter view (docs/HERMES.md §13 item 18), in Tools with the
@@ -1755,6 +1778,11 @@ void MainWindow::buildMenuBar()
     // becomes the sole keyboard owner later in MainWindow construction; the
     // dynamic list and displayed bindings refresh on every aboutToShow edge.
     refreshWindowMenu();
+
+    // ── Fork: G1 — "Mode" menu (digital-mode tools), "Log" menu, and the fork
+    // entries of Tools (Recordings, CW Skimmer). MainWindow_ForkTools.cpp. ──
+    buildForkMenus(toolsMenu, m_profilesMenu, windowMenu);
+    // ── end Fork: G1 ──
 
     auto* helpMenu = menuBar()->addMenu("&Help");
     helpMenu->setToolTipsVisible(true);  // a dimmed item states its reason on hover

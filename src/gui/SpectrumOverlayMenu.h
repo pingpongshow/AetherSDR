@@ -29,6 +29,7 @@ class BandPlanManager;
 class KiwiSdrManager;
 class SliceModel;
 class SpectrumOverlayWheelGuard;
+class N1mmSpectrumDialog;
 
 // Floating overlay menu anchored to the top-left of the SpectrumWidget.
 // Open by default; collapses to a single arrow button when closed.
@@ -90,7 +91,8 @@ public:
                                   const QColor& bgFillColor = QColor(),
                                   int freqScaleFontPt = 8,
                                   int fftSmoothing = 0,
-                                  int fftDecombHz = 0);
+                                  int fftDecombHz = 0,
+                                  bool cursorFreqLabel = false);
 
     // Set the panadapter ID this overlay belongs to (for +RX routing).
     void setPanId(const QString& id);
@@ -239,6 +241,8 @@ signals:
     // WFM software-demod toggle in the DAX panel. Acts on this menu's slice;
     // WFM is mode-independent (raw IQ from this pan's DAX stream). (#3853)
     void wfmToggleRequested(bool on, int sliceId);
+    // Fork: Display panel "Cursor: Freq Label" toggle.
+    void cursorFreqLabelChanged(bool on);
     void addPanClicked();
     void daxClicked();
     // DSP-related signals (nr2Toggled / rn2Toggled / bnrToggled /
@@ -371,6 +375,7 @@ private:
     QString currentRxAntennaToken() const;
     QString antennaComboLabel(const QString& token, const QStringList& options) const;
     void updateLoopButtonVisibility();
+    void openN1mmSpectrumDialog();
 
     static constexpr int kBtnAddRx = 0;
     static constexpr int kBtnAddTnf = 1;
@@ -562,6 +567,11 @@ private:
     QLabel*      m_floorRangeLabel{nullptr};
     QPushButton* m_cloneToAllPansBtn{nullptr};
     QPushButton* m_linkRatesBtn{nullptr};
+    // Fork additions to the Display panel
+    QPushButton* m_cursorFreqBtn{nullptr};
+    QPushButton* m_n1mmBtn{nullptr};
+    QPointer<N1mmSpectrumDialog> m_n1mmDialog;
+    QPointer<PanadapterModel>    m_n1mmDialogPan;
 
     QComboBox*   m_freqGridSpacingCmb{nullptr};
     QComboBox*   m_freqScaleFontCmb{nullptr};

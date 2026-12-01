@@ -134,6 +134,7 @@ public:
     bool    daxRequested()          const { return m_daxRequested; }
     bool    sbMonitor()             const { return m_sbMonitor; }
     int     monGainSb()             const { return m_monGainSb; }
+    int     monPanSb()              const { return m_monPanSb; }   // fork: 0=L … 100=R
 
     // ── VOX getters ───────────────────────────────────────────────────────
     bool    voxEnable()     const { return m_voxEnable; }
@@ -217,6 +218,19 @@ public:
     bool    showTxInWaterfall() const { return m_showTxInWaterfall; }
 
     // ── APD getters ─────────────────────────────────────────────────────────
+    // ── Fork: TX inhibit / lockout flags (radio-authoritative, never persisted) ──
+    // inhibit, tx_rf_power_changes_allowed, tx_filter_changes_allowed arrive in
+    // "transmit" status; tx_allowed arrives in "interlock" status (FlexLib
+    // Radio.cs ParseTransmitStatus / ParseInterlockStatus, FLEX-6700 fw 4.1.5).
+    bool    txInhibit()                 const { return m_txInhibit; }
+    bool    txAllowed()                 const { return m_txAllowed; }
+    bool    txRfPowerChangesAllowed()   const { return m_txRfPowerChangesAllowed; }
+    bool    txFilterChangesAllowed()    const { return m_txFilterChangesAllowed; }
+    // Interlock "tx_allowed" observation, fed by RadioModel. Never keys anything.
+    void    applyTxAllowed(bool allowed);
+    // FlexLib Radio.TXInhibit → "transmit set inhibit=0|1".
+    void    setTxInhibit(bool on);
+
     bool    apdEnabled()        const { return m_apdEnabled; }
     bool    apdConfigurable()   const { return m_apdConfigurable; }
     bool    apdEqualizerActive()const { return m_apdEqActive; }
@@ -448,6 +462,7 @@ public:
     void setDax(bool on);
     void setSbMonitor(bool on);
     void setMonGainSb(int gain);
+    void setMonPanSb(int pan);   // fork: voice monitor pan, "transmit set mon_pan_sb="
     void loadMicProfile(const QString& name);
 
     // ── VOX commands ────────────────────────────────────────────────────────
@@ -614,6 +629,8 @@ signals:
     // showing one checked state for both (#5288 review).
     void holdBreakInDelayArmedChanged(bool armed);
     void apdStateChanged();
+    // Fork: inhibit / tx_allowed / power- or filter-change lockout changed.
+    void txPermissionsChanged();
     void apdSamplerChanged(const QString& txAnt);
     void apdEqualizerResetReceived();
     void maxPowerLevelChanged(int maxWatts);
@@ -743,6 +760,12 @@ private:
     bool    m_daxOn{false};
     bool    m_sbMonitor{false};
     int     m_monGainSb{50};
+    int     m_monPanSb{50};   // fork: 0=L … 100=R
+    // Fork: TX inhibit / lockout flags.
+    bool    m_txInhibit{false};
+    bool    m_txAllowed{true};
+    bool    m_txRfPowerChangesAllowed{true};
+    bool    m_txFilterChangesAllowed{true};
 
     // Source of the currently-/last-initiated key-up (see activePttSource()).
     PttSource m_activePttSource{PttSource::Mox};

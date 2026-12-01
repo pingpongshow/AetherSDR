@@ -461,6 +461,22 @@ MidiMappingDialog::MidiMappingDialog(MidiControlManager* manager, QWidget* paren
     // the layout needs at this theme's font.
     setMinimumSize(QSize(700, 590).expandedTo(minimumSizeHint()));
 
+    // ── Port state ──────────────────────────────────────────────────────
+    // Follow the manager rather than only this dialog's own Connect clicks:
+    // the hotplug timer and auto-connect open and close ports on their own.
+    connect(m_manager, &MidiControlManager::portOpened, this, [this](const QString& name) {
+        m_connectBtn->setText("Disconnect");
+        setPortStatus("Connected: " + name, QStringLiteral("{{color.accent.success}}"));
+    });
+    connect(m_manager, &MidiControlManager::portClosed, this, [this] {
+        m_connectBtn->setText("Connect");
+        setPortStatus(QStringLiteral("Disconnected"), QStringLiteral("{{color.text.label}}"));
+    });
+    connect(m_manager, &MidiControlManager::portError, this, [this](const QString& err) {
+        m_connectBtn->setText(m_manager->isOpen() ? "Disconnect" : "Connect");
+        setPortStatus("Error: " + err, QStringLiteral("{{color.accent.danger}}"));
+    });
+
     // ── Activity indicator ──────────────────────────────────────────────
     connect(m_manager, &MidiControlManager::midiActivity, this,
             [this](int channel, int type, int number, int value) {

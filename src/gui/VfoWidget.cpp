@@ -17,6 +17,7 @@
 #include "AgcGainText.h"
 #include "FmTonePresentation.h"
 #include "gui/CtcssToneLabel.h"
+#include "core/LogManager.h"
 #include "PhaseKnob.h"
 #include "ModeFilterPresets.h"
 #include "VoiceModeGate.h"   // isCwMode() — one CW-mode list, not thirteen
@@ -1133,7 +1134,7 @@ void VfoWidget::buildUI()
         auto* freqRow = new QHBoxLayout;
         freqRow->setContentsMargins(0, 0, 0, 0);
         freqRow->setSpacing(4);
-#ifdef HAVE_RADE
+#if defined(HAVE_RADE) || defined(HAVE_DIGITAL_VOICE)
         m_radeStatusLabel = new QLabel;
         m_radeStatusLabel->setFixedHeight(16);
         m_radeStatusLabel->setTextFormat(Qt::RichText);
@@ -1159,7 +1160,7 @@ void VfoWidget::buildUI()
     m_captureStatusLabel->hide();
     root->addWidget(m_captureStatusLabel);
 
-#ifdef HAVE_RADE
+#if defined(HAVE_RADE) || defined(HAVE_DIGITAL_VOICE)
     // ── RADE info row: [callsign] [SNR] [offset] [stretch] ──────────────
     // Hidden when RADE inactive; appears below frequency, above S-meter.
     {
@@ -2795,6 +2796,60 @@ void VfoWidget::buildTabContent()
             dirRow->addWidget(m_fmRevBtn);
 
             m_fmLayout->addLayout(dirRow);
+
+            // Deviation | 1750 Hz tone burst | DFM pre/de-emphasis
+            auto* devRow = new QHBoxLayout;
+            devRow->setSpacing(2);
+            auto* devLbl = new QLabel("Dev:");
+            devLbl->setStyleSheet(kLabelStyle);
+            devRow->addWidget(devLbl);
+
+            // FlexLib Slice.FMDeviation is a free int (Hz); FM=5000, NFM=2500
+            // are the radio's standard values (fw 4.1.5 reports 5000 in FM).
+            m_fmDevCmb = new GuardedComboBox;
+            m_fmDevCmb->addItem("2.5k", 2500);
+            m_fmDevCmb->addItem("5.0k", 5000);
+            m_fmDevCmb->setCurrentIndex(1);
+            m_fmDevCmb->setAccessibleName("FM deviation");
+            m_fmDevCmb->setToolTip("FM transmit deviation.");
+            AetherSDR::applyComboStyle(m_fmDevCmb);
+            devRow->addWidget(m_fmDevCmb, 1);
+            connect(m_fmDevCmb, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                    this, [this](int idx) {
+                if (m_fmDevCmb->signalsBlocked() || m_updatingFromModel || !m_slice || idx < 0) {
+                    return;
+                }
+                m_slice->setFmDeviation(m_fmDevCmb->itemData(idx).toInt());
+            });
+
+            m_fmToneBurstBtn = new QPushButton("1750");
+            m_fmToneBurstBtn->setCheckable(true);
+            m_fmToneBurstBtn->setStyleSheet(kDirBtn);
+            m_fmToneBurstBtn->setAccessibleName("1750 Hz tone burst");
+            m_fmToneBurstBtn->setToolTip("Send a 1750 Hz tone burst on transmit (repeater access, EU).");
+            connect(m_fmToneBurstBtn, &QPushButton::toggled, this, [this](bool on) {
+                if (m_fmToneBurstBtn->signalsBlocked() || m_updatingFromModel || !m_slice) {
+                    return;
+                }
+                m_slice->setFmToneBurst(on);
+            });
+            devRow->addWidget(m_fmToneBurstBtn);
+
+            m_dfmEmphBtn = new QPushButton("Emph");
+            m_dfmEmphBtn->setCheckable(true);
+            m_dfmEmphBtn->setStyleSheet(kDirBtn);
+            m_dfmEmphBtn->setAccessibleName("DFM pre-emphasis and de-emphasis");
+            m_dfmEmphBtn->setToolTip("Enable pre-emphasis on transmit and de-emphasis on receive in DFM mode.");
+            m_dfmEmphBtn->hide();  // only visible in DFM mode
+            connect(m_dfmEmphBtn, &QPushButton::toggled, this, [this](bool on) {
+                if (m_dfmEmphBtn->signalsBlocked() || m_updatingFromModel || !m_slice) {
+                    return;
+                }
+                m_slice->setDfmPreDeEmphasis(on);
+            });
+            devRow->addWidget(m_dfmEmphBtn);
+
+            m_fmLayout->addLayout(devRow);
 
             m_fmContainer->hide();
             dspVb->addWidget(m_fmContainer);
@@ -5007,7 +5062,7 @@ void VfoWidget::animateSignalMeter()
 
 void VfoWidget::setSlice(SliceModel* slice)
 {
-    qDebug() << "VfoWidget::setSlice:" << (slice ? slice->sliceId() : -1)
+    qCDebug(lcGui) << "VfoWidget::setSlice:" << (slice ? slice->sliceId() : -1)
              << "old:" << (m_slice ? m_slice->sliceId() : -1);
     if (m_slice)
         m_slice->disconnect(this);
@@ -5153,6 +5208,7 @@ void VfoWidget::setSlice(SliceModel* slice)
         m_fmContainer->setVisible(isFm);
         m_fmToneContainer->setVisible(hasToneControls);
         configureFmToneControls();
+        m_dfmEmphBtn->setVisible(mode == "DFM");
         if (isDig) {
             int off = (mode == "DIGL") ? m_slice->diglOffset() : m_slice->diguOffset();
             m_digOffsetLabel->setText(QString::number(off));
@@ -5514,6 +5570,19 @@ void VfoWidget::setSlice(SliceModel* slice)
         m_fmOffsetSpin->setValue(mhz);
         m_updatingFromModel = false;
     });
+    connect(m_slice, &SliceModel::fmDeviationChanged, this, &VfoWidget::syncFmDeviation);
+    connect(m_slice, &SliceModel::fmToneBurstChanged, this, [this](bool on) {
+        m_updatingFromModel = true;
+        QSignalBlocker sb(m_fmToneBurstBtn);
+        m_fmToneBurstBtn->setChecked(on);
+        m_updatingFromModel = false;
+    });
+    connect(m_slice, &SliceModel::dfmPreDeEmphasisChanged, this, [this](bool on) {
+        m_updatingFromModel = true;
+        QSignalBlocker sb(m_dfmEmphBtn);
+        m_dfmEmphBtn->setChecked(on);
+        m_updatingFromModel = false;
+    });
     // DIG offset
     connect(m_slice, &SliceModel::diglOffsetChanged, this, [this](int hz) {
         if (m_slice && m_slice->mode() == "DIGL")
@@ -5809,6 +5878,7 @@ void VfoWidget::syncFromSlice()
     m_digContainer->setVisible(isDig && m_slice->mode() != "NT");
     m_fmContainer->setVisible(isFm);
     m_fmToneContainer->setVisible(hasToneControls);
+    m_dfmEmphBtn->setVisible(m_slice->mode() == "DFM");
     // CW: radio locks squelch on at fixed level; Digital: not meaningful
     const RadioCapabilities sqlCaps = m_radioModel ? m_radioModel->backendCapabilities()
                                                : RadioCapabilities{};
@@ -5855,6 +5925,14 @@ void VfoWidget::syncFromSlice()
         m_fmSimplexBtn->setChecked(dir == "simplex");
         m_fmOffsetUp->setChecked(dir == "up");
     }
+    // FM deviation / 1750 burst / DFM emphasis — sync regardless of mode so a
+    // later switch into FM shows the slice's current radio state.
+    syncFmDeviation(m_slice->fmDeviation());
+    {
+        QSignalBlocker b7(m_fmToneBurstBtn), b8(m_dfmEmphBtn);
+        m_fmToneBurstBtn->setChecked(m_slice->fmToneBurst());
+        m_dfmEmphBtn->setChecked(m_slice->dfmPreDeEmphasis());
+    }
     if (isDig) {
         int off = (m_slice->mode() == "DIGL") ? m_slice->diglOffset() : m_slice->diguOffset();
         m_digOffsetLabel->setText(QString::number(off));
@@ -5878,6 +5956,20 @@ void VfoWidget::syncFromSlice()
 
     m_updatingFromModel = false;
     if (m_filterAvailability) { m_filterAvailability->refreshEngaged(); }
+}
+
+void VfoWidget::syncFmDeviation(int hz)
+{
+    QSignalBlocker sb(m_fmDevCmb);
+    int idx = m_fmDevCmb->findData(hz);
+    if (idx < 0 && hz > 0) {
+        // Radio reported a non-standard deviation — show it rather than lie.
+        m_fmDevCmb->addItem(QString("%1k").arg(hz / 1000.0, 0, 'f', 1), hz);
+        idx = m_fmDevCmb->count() - 1;
+    }
+    if (idx >= 0) {
+        m_fmDevCmb->setCurrentIndex(idx);
+    }
 }
 
 void VfoWidget::updateFreqLabel()
@@ -6123,10 +6215,16 @@ void VfoWidget::updateModeTab()
     if (!m_slice) return;
     const QString& cur = m_slice->mode();
 
-    // Sync combo
+    // Sync combo (keep "RADE" shown while RADE owns this slice's DIGU/DIGL)
     {
         QSignalBlocker sb(m_modeCombo);
         int idx = m_modeCombo->findText(cur);
+#ifdef HAVE_RADE
+        if (m_radeActive && m_radeLabel == QLatin1String("RADE")
+            && (cur == "DIGU" || cur == "DIGL")) {
+            idx = m_modeCombo->findText("RADE");
+        }
+#endif
         if (idx >= 0) m_modeCombo->setCurrentIndex(idx);
     }
 
@@ -6221,6 +6319,10 @@ void VfoWidget::updateQuickModeButtons()
         } else if (assign == "DIG") {
             label = (cur == "DIGL") ? "DIGL" : "DIGU";
             active = (cur == "DIGU" || cur == "DIGL");
+#ifdef HAVE_RADE
+        } else if (assign == "RADE") {
+            active = m_radeActive && m_radeLabel == QLatin1String("RADE");
+#endif
         } else {
             active = (cur == assign);
         }
@@ -7698,10 +7800,18 @@ bool VfoWidget::eventFilter(QObject* obj, QEvent* event)
 
 // ── RADE status indicator ─────────────────────────────────────────────────
 
-#ifdef HAVE_RADE
+#if defined(HAVE_RADE) || defined(HAVE_DIGITAL_VOICE)
+// Fork callers (codec2 FreeDV modes) name the badge first, then activate with
+// the one-argument form; the tag applies to that next activation only.
+void VfoWidget::setDigitalVoiceTag(const QString& tag)
+{
+    m_dvPendingTag = tag;
+}
+
 void VfoWidget::setRadeActive(bool on, const QString& label)
 {
-    m_radeLabel = label;
+    m_radeLabel = (on && !m_dvPendingTag.isEmpty()) ? m_dvPendingTag : label;
+    m_dvPendingTag.clear();
     m_radeActive = on;
     if (m_radeStatusLabel) {
         m_radeStatusLabel->setVisible(on);
@@ -7720,6 +7830,24 @@ void VfoWidget::setRadeActive(bool on, const QString& label)
         }
     }
     relayoutToCurrentContent();
+    // Keep the mode combo / quick-mode "RADE" button in step with activation
+    // coming from elsewhere (Digital Voice dialog, RxApplet).
+    if (m_slice && m_modeCombo) {
+        QSignalBlocker sb(m_modeCombo);
+#ifdef HAVE_RADE
+        const int radeIdx = m_modeCombo->findText("RADE");
+        if (on && m_radeLabel == QLatin1String("RADE") && radeIdx >= 0) {
+            m_modeCombo->setCurrentIndex(radeIdx);
+        } else
+#endif
+        {
+            const int idx = m_modeCombo->findText(m_slice->mode());
+            if (idx >= 0) {
+                m_modeCombo->setCurrentIndex(idx);
+            }
+        }
+    }
+    updateQuickModeButtons();
 }
 
 void VfoWidget::setRadeSynced(bool synced)

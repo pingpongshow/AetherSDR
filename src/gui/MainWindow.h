@@ -242,6 +242,26 @@ using DaxBridge = PipeWireAudioBridge;
 #endif
 class VfoWidget;
 class WfmDemodulator;
+// ── Fork: G3 forward declarations (spots / scanner / command palette) ──
+class WsjtxUdpServer;
+class WsjtxPanel;
+class ScannerPanel;
+class CommandPalette;
+class DigitalModeSpotClient;
+class PskReporterUploader;
+class WeakSignalNativeDecoder;
+struct ReceptionReport;
+// ── end Fork: G3 forward declarations ──
+// ── Fork: G1 forward declarations (digital modes / digital voice / station tools) ──
+class DigitalModesController;
+class DigitalVoiceController;
+class StationToolsController;
+// ── end Fork: G1 forward declarations ──
+// ── Fork: G2 forward declarations (DAX device mapping / per-slice audio routing) ──
+class DaxController;
+class AudioRoutingController;
+class CwPaddleKeyer;
+// ── end Fork: G2 forward declarations ──
 
 // Wheel mode for FlexControl: determines what the encoder knob adjusts.
 //
@@ -1545,6 +1565,94 @@ private:
         qint64 addedMs;
     };
     QHash<QString, SpotDedup> m_spotDedup;
+
+    // ── Fork: G3 (ported from the fork's Spot/Memory/Shortcuts controllers) ──
+    // Digital-mode reception reports (RTTY/PSK/FT8-native decodes) → panadapter
+    // spots and/or PSK Reporter upload. MainWindow_Spots.cpp.
+    DigitalModeSpotClient*   m_digitalSpotClient{nullptr};
+    PskReporterUploader*     m_pskReporterUploader{nullptr};
+    WeakSignalNativeDecoder* m_weakSignalDecoder{nullptr};
+    void submitDigitalReceptionReport(const AetherSDR::ReceptionReport& report);
+    // Forward a locally generated spot (e.g. CW skimmer) through the same
+    // dedup + queued "spot add" path as cluster spots.
+    std::function<void(const DxSpot&, const QString&)> m_forkQueueSpot;
+    void submitSpot(const DxSpot& spot, const QString& source);
+    // WSJT-X / JTDX UDP message server (fork): opt-in (WsjtxUdpEnabled), separate
+    // from upstream's WsjtxClient listener. Decodes → client-side spots, spot
+    // click → Reply. Main thread, parented to this.
+    WsjtxUdpServer*          m_wsjtxUdpServer{nullptr};
+    QPointer<WsjtxPanel>     m_wsjtxPanel;
+    void wireForkWsjtxServer();
+    WsjtxUdpServer* wsjtxServer() const { return m_wsjtxUdpServer; }
+    void showWsjtxPanel();
+    // Memory / frequency scanner window (fork). MainWindow_Spots.cpp.
+    QPointer<ScannerPanel>   m_scannerPanel;
+    ScannerPanel* scannerPanel() const;   // out of line: ScannerPanel is incomplete here
+    void showScannerPanel();
+    // Called from setActiveSliceInternal() right after m_activeSliceId changes:
+    // keeps the scanner's "active slice" choice current. MainWindow_Spots.cpp.
+    void forkActiveSliceChanged(int sliceId);
+    // Command palette (fork, Ctrl+Shift+P). Lazily created, parented to this.
+    CommandPalette*          m_commandPalette{nullptr};
+    void showCommandPalette();
+    // ── end Fork: G3 ──
+
+    // ── Fork: G1 (controllers kept from the fork: src/gui/mainwindow/) ──
+    // Fork-new feature code that lives in QObject children of this window and
+    // reaches window state through `friend`. Bodies of the MainWindow members
+    // below are in MainWindow_ForkTools.cpp.
+    friend class DigitalModesController;   // RTTY/PSK/SSTV/FT8-native/HF-fax/WWV/2G ALE tools
+    friend class DigitalVoiceController;   // codec2 FreeDV modes + Digital Voice dialog
+    friend class StationToolsController;   // logbook/contest, rotator, recordings, CW skimmer
+    DigitalModesController* m_digitalModesCtl{nullptr};
+    DigitalVoiceController* m_digitalVoiceCtl{nullptr};
+    StationToolsController* m_toolsCtl{nullptr};
+    void ensureForkControllers();          // constructs the three objects (idempotent)
+    void createForkControllers();          // late wiring; call once, after wireSpotSubsystem()
+    // Adds the fork's "Mode" menu (before `profilesMenu`), "Log" menu (before
+    // `windowMenu`) and the fork entries of the Tools menu. Called at the end
+    // of buildMenuBar().
+    void buildForkMenus(QMenu* toolsMenu, QMenu* profilesMenu, QMenu* windowMenu);
+    void shutdownForkControllers();        // closeEvent, before audio/pan stream teardown
+    void forkActiveSliceChanged(SliceModel* slice);
+    void forkStopCodec2DigitalVoice();     // activateRADE(): one DV engine at a time
+    QMetaObject::Connection m_forkXvtrRefreshConn;   // infoChanged → refreshXvtr, one per session
+    // ── end Fork: G1 ──
+
+    // ── Fork: G2 (controllers kept from the fork: src/gui/mainwindow/) ──
+    // Bodies of the MainWindow members below are in MainWindow_ForkAudio.cpp.
+    friend class DaxController;            // device-mapped DAX backend, bundled macOS driver install
+    friend class AudioRoutingController;   // per-slice RX audio routing to extra devices / DAX
+    DaxController* m_daxCtl{nullptr};
+    AudioRoutingController* m_audioRoutingCtl{nullptr};
+    DaxController* daxController();                    // created on first use
+    AudioRoutingController* audioRoutingController();  // created on first use
+    void buildForkAudioMenu(QMenu* settingsMenu);      // "Slice Audio Routing…", "DAX Audio Devices…"
+    void shutdownForkAudio();                          // closeEvent, while still connected
+    // Bodies in MainWindow_ForkControls.cpp.
+    // Client-side paddle keyer (Ultimatic / Bug / Straight; AppSettings
+    // "CwKeyerMode"). Returns true when it consumed the paddle state; false in
+    // "Radio" mode, where the caller continues with upstream's paddle path.
+    bool forkClientKeyerTakesPaddles(bool dit, bool dah);
+    void ensureForkCwPaddleKeyer();
+    void applyForkCwKeyerMode(const QString& modeName);
+    CwPaddleKeyer* m_forkCwPaddleKeyer{nullptr};
+    bool m_forkCwKeyerClientSide{false};
+    bool m_forkMidiDeviceLost{false};                  // MIDI port error shown; announce the reconnect
+    // Auto-reconnect progress readout in the status bar.
+    void wireForkReconnectProgress();                  // once, from the external-controller setup
+    QTimer* m_forkReconnectTicker{nullptr};
+    qint64  m_forkReconnectDeadline{0};                // ms since epoch of the next attempt
+    int     m_forkReconnectAttempt{0};
+    int     m_forkReconnectMax{0};
+    bool    m_forkReconnectShown{false};
+#ifdef HAVE_SERIALPORT
+    // Serial-port "CW Key" / "CW PTT" DTR/RTS outputs.
+    void wireForkSerialCwOutputs();                    // once, after m_serialPort exists
+    void updateForkSerialCwPtt();
+    bool m_forkSerialRadioTx{false};
+#endif
+    // ── end Fork: G2 ──
 
     // S History Markers — auto-detected voice signals per panadapter
     struct SHistoryEntry {

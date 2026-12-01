@@ -45,6 +45,7 @@ private:
     bool confirmImport();
 
     void chooseExportPath();
+    void chooseExportItems();
     void chooseImportPath();
     void startExport();
     void startImport();
@@ -67,6 +68,14 @@ private:
     QCheckBox* m_tnf{nullptr};
     QCheckBox* m_xvtr{nullptr};
     QCheckBox* m_usbCables{nullptr};
+
+    // Per-item export subsets (fork). Empty = everything in the category.
+    QPushButton* m_chooseItemsButton{nullptr};
+    QLabel* m_subsetLabel{nullptr};
+    QStringList m_globalSubset;
+    QStringList m_txSubset;
+    QStringList m_micSubset;
+    QList<MemoryGroupSelection> m_memoryGroupSubset;
 
     QLineEdit* m_exportPath{nullptr};
     QLineEdit* m_importPath{nullptr};

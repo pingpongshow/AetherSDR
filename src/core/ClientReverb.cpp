@@ -208,6 +208,15 @@ void ClientReverb::recacheIfDirty() noexcept
 
 namespace {
 
+// Freeverb's feedback paths decay exponentially once the input goes
+// silent and would otherwise spend tens of seconds in the subnormal range,
+// where x86 float ops are 10-100x slower and stall the audio thread.
+// -300 dBFS is far below anything audible, so snapping to zero is inaudible.
+inline float snapDenormal(float v) noexcept
+{
+    return std::fabs(v) < 1.0e-15f ? 0.0f : v;
+}
+
 // Process one sample through a single lowpass-feedback comb.  The LPF
 // is a one-pole smoother in the feedback path: damp1 + damp2 = 1.
 // Templated on the struct type so we don't need friend access.
@@ -217,8 +226,8 @@ inline float processCombImpl(CombT& c, float in,
                              int activeLen)
 {
     const float out = c.buffer[c.index];
-    c.lpfState = out * damp2 + c.lpfState * damp1;
-    c.buffer[c.index] = in + c.lpfState * feedback;
+    c.lpfState = snapDenormal(out * damp2 + c.lpfState * damp1);
+    c.buffer[c.index] = snapDenormal(in + c.lpfState * feedback);
     c.index = (c.index + 1) % activeLen;
     return out;
 }
@@ -229,7 +238,7 @@ inline float processAllpassImpl(ApT& a, float in, int activeLen)
 {
     const float bufOut = a.buffer[a.index];
     const float out    = -in + bufOut;
-    a.buffer[a.index]  = in + bufOut * 0.5f;
+    a.buffer[a.index]  = snapDenormal(in + bufOut * 0.5f);
     a.index = (a.index + 1) % activeLen;
     return out;
 }

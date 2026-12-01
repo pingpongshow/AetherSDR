@@ -568,6 +568,37 @@ void PhoneCwApplet::buildPhonePanel()
 
         vbox->addLayout(row);
     }
+
+    // ── Voice monitor L / R pan slider (mirrors CW pan row) ──────────────
+    // "transmit set mon_pan_sb=<0-100>" — FlexLib Radio.cs TXSBMonitorPan;
+    // FLEX-6700 fw 4.1.5 reports mon_pan_sb=50 in transmit status.
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        auto* lLbl = new QLabel("L");
+        lLbl->setStyleSheet(kDimLabelStyle);
+        row->addWidget(lLbl);
+
+        m_monPanSlider = new GuardedSlider(Qt::Horizontal);
+        m_monPanSlider->setRange(0, 100);
+        m_monPanSlider->setValue(50);
+        m_monPanSlider->setAccessibleName("Monitor audio pan");
+        m_monPanSlider->setAccessibleDescription("TX voice monitor audio pan, left to right");
+        applyPrimarySliderStyle(m_monPanSlider);
+        row->addWidget(m_monPanSlider, 1);
+
+        auto* rLbl = new QLabel("R");
+        rLbl->setStyleSheet(kDimLabelStyle);
+        row->addWidget(rLbl);
+
+        connect(m_monPanSlider, &QSlider::valueChanged, this, [this](int v) {
+            if (!m_updatingFromModel && m_model)
+                m_model->setMonPanSb(v);
+        });
+
+        vbox->addLayout(row);
+    }
 }
 
 void PhoneCwApplet::setSpeechProcessorPresentation(const QString& label, int maximum)
@@ -946,6 +977,58 @@ void PhoneCwApplet::buildCwPanel()
         connect(m_cwPanSlider, &QSlider::valueChanged, this, [this](int v) {
             if (!m_updatingFromModel && m_model)
                 m_model->setMonPanCw(v);
+        });
+
+        vbox->addLayout(row);
+    }
+
+    // ── Paddle keyer: radio keyer (iambic A/B per radio setting) or a
+    //    client-side keyer for modes the radio lacks (Ultimatic, #416).
+    //    NOTE: layout addition — needs maintainer design review.
+    {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(4);
+
+        auto* lbl = new QLabel("Paddle:");
+        AetherSDR::ThemeManager::instance().applyStyleSheet(lbl, "QLabel { color: {{color.text.secondary}}; font-size: 11px; }");
+        lbl->setFixedWidth(kLeftColW);
+        row->addWidget(lbl);
+
+        row->addSpacing(kGap);
+
+        m_keyerModeCombo = new GuardedComboBox;
+        m_keyerModeCombo->setFixedHeight(22);
+        m_keyerModeCombo->addItem("Radio keyer", "Radio");
+        m_keyerModeCombo->addItem("Ultimatic", "Ultimatic");
+        m_keyerModeCombo->addItem("Bug", "Bug");
+        m_keyerModeCombo->addItem("Straight (cootie)", "Straight");
+        m_keyerModeCombo->setAccessibleName("Paddle keyer mode");
+        m_keyerModeCombo->setAccessibleDescription(
+            "Radio keyer uses the radio's iambic A/B setting; Ultimatic, Bug and "
+            "Straight are timed by AetherSDR");
+        m_keyerModeCombo->setToolTip(
+            "Radio keyer: paddles go to the radio's iambic keyer (A/B set in Radio Setup).\n"
+            "Ultimatic: last-pressed paddle wins while squeezing (timed by AetherSDR).\n"
+            "Bug: dit paddle sends automatic dits, dah paddle is manual.\n"
+            "Straight: either paddle keys directly (cootie / sideswiper).");
+        AetherSDR::applyComboStyle(m_keyerModeCombo);
+
+        QString saved = AppSettings::instance().value("CwKeyerMode", "Radio").toString();
+        // "IambicA"/"IambicB" mean the radio keyer (radio-authoritative A/B).
+        if (saved == "IambicA" || saved == "IambicB") {
+            saved = "Radio";
+        }
+        const int idx = m_keyerModeCombo->findData(saved);
+        m_keyerModeCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+        row->addWidget(m_keyerModeCombo, 1);
+
+        connect(m_keyerModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                this, [this](int) {
+            const QString mode = m_keyerModeCombo->currentData().toString();
+            auto& s = AppSettings::instance();
+            s.setValue("CwKeyerMode", mode);
+            s.save();
+            emit cwKeyerModeChanged(mode);
         });
 
         vbox->addLayout(row);
@@ -1365,6 +1448,7 @@ void PhoneCwApplet::syncPhoneFromModel()
     m_monBtn->setChecked(m_monitorAvailable && m_model->sbMonitor());
     m_monSlider->setValue(m_model->monGainSb());
     m_monLabel->setText(QString::number(m_model->monGainSb()));
+    m_monPanSlider->setValue(m_model->monPanSb());
 
     {
         const QSignalBlocker blocker(m_micProfileCombo);
@@ -1373,6 +1457,12 @@ void PhoneCwApplet::syncPhoneFromModel()
     }
 
     m_updatingFromModel = false;
+}
+
+QString PhoneCwApplet::cwKeyerMode() const
+{
+    return m_keyerModeCombo ? m_keyerModeCombo->currentData().toString()
+                            : QStringLiteral("Radio");
 }
 
 // ── CW sync ──────────────────────────────────────────────────────────────────

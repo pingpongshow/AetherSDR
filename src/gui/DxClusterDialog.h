@@ -33,6 +33,7 @@ class DxClusterClient;
 class RadioModel;
 class WsprSpotFeed;
 class Ft8SpotFeed;
+class DigitalModeSpotClient;
 struct WsprSpotHubSettings;
 
 // ── Spot list table model ───────────────────────────────────────────────────
@@ -106,6 +107,12 @@ public:
 
     void updateStatus();
     void setTotalSpots(int count);
+    // Fork: feed from the in-process digital decoders (FT8/FT4/PSK/RTTY).
+    // Adds a "Digital" tab the first time a client is supplied; a null client
+    // or a second call is ignored.
+    void setDigitalSpotClient(DigitalModeSpotClient* client);
+    // Brings the tab with this title to the front (not case-sensitive).
+    void selectTab(const QString& tabTitle);
 #ifdef HAVE_WEBSOCKETS
     // Re-reads FreeDvMyMessage from AppSettings. Called on each SpotHub open
     // so an edit made in the FreeDV Reporter panel (same setting) is
@@ -156,6 +163,7 @@ private:
     void buildClusterTab(QTabWidget* tabs);
     void buildRbnTab(QTabWidget* tabs);
     void buildWsjtxTab(QTabWidget* tabs);
+    void buildDigitalSpotTab(QTabWidget* tabs);
     void buildSpotCollectorTab(QTabWidget* tabs);
     void buildPotaTab(QTabWidget* tabs);
     // A receiver that runs on the radio (tools/wspr-agent, tools/ft8-agent).
@@ -211,6 +219,7 @@ private:
     QString m_clusterLogPath;
     QString m_rbnLogPath;
     QString m_wsjtxLogPath;
+    QString m_digitalLogPath;
     QString m_potaLogPath;
     QString m_eibiLogPath;
     QString m_freedvLogPath;
@@ -256,6 +265,11 @@ private:
     QPushButton*    m_wsjtxAutoStartBtn;
     QLabel*         m_wsjtxStatusLabel;
     QPlainTextEdit* m_wsjtxConsole;
+
+    // Internal digital spot tab (fork); absent until setDigitalSpotClient().
+    QTabWidget*            m_tabs{nullptr};
+    DigitalModeSpotClient* m_digitalSpotClient{nullptr};
+    QPlainTextEdit*        m_digitalConsole{nullptr};
     QCheckBox*      m_wsjtxFilterCQ;
     QCheckBox*      m_wsjtxFilterPOTA;
     QCheckBox*      m_wsjtxFilterCallingMe;

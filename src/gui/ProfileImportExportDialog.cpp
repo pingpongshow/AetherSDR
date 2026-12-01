@@ -12,6 +12,8 @@
 
 #include <QCheckBox>
 #include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -28,7 +30,9 @@
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QStandardPaths>
+#include <QSet>
 #include <QTabWidget>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 namespace AetherSDR {
@@ -350,6 +354,24 @@ QWidget* ProfileImportExportDialog::buildExportPage()
     grid->addWidget(m_tnf, 3, 1);
     grid->addWidget(m_xvtr, 4, 0);
     grid->addWidget(m_usbCables, 4, 1);
+
+    // Fork capability: export a subset of the profiles / memory groups rather
+    // than whole categories. ProfileTransfer already takes name lists (empty =
+    // everything in the category), so this only fills them in.
+    auto* subsetRow = new QHBoxLayout;
+    m_chooseItemsButton = new QPushButton(QStringLiteral("Choose Items..."), options);
+    m_chooseItemsButton->setObjectName(QStringLiteral("profileIoChooseItems"));
+    m_chooseItemsButton->setAccessibleName(QStringLiteral("Choose individual profiles and memory groups to export"));
+    m_chooseItemsButton->setToolTip(QStringLiteral(
+        "Pick individual Global/TX/MIC profiles and memory groups instead of whole categories."));
+    m_subsetLabel = new QLabel(QStringLiteral("All items in the selected categories"), options);
+    m_subsetLabel->setObjectName(QStringLiteral("profileIoSubsetSummary"));
+    m_subsetLabel->setWordWrap(true);
+    subsetRow->addWidget(m_chooseItemsButton);
+    subsetRow->addWidget(m_subsetLabel, 1);
+    grid->addLayout(subsetRow, 5, 0, 1, 2);
+    connect(m_chooseItemsButton, &QPushButton::clicked,
+            this, &ProfileImportExportDialog::chooseExportItems);
     root->addWidget(options);
 
     auto* fileGroup = new QGroupBox(QStringLiteral("Destination"), page);
@@ -442,7 +464,177 @@ ExportSelection ProfileImportExportDialog::currentExportSelection() const
     selection.tnf = m_tnf && m_tnf->isChecked();
     selection.xvtr = m_xvtr && m_xvtr->isChecked();
     selection.usbCables = m_usbCables && m_usbCables->isChecked();
+    // Subsets picked in chooseExportItems(); an empty list means the whole category.
+    if (selection.globalProfiles) {
+        selection.globalProfileNames = m_globalSubset;
+    }
+    if (selection.txProfiles) {
+        selection.txProfileNames = m_txSubset;
+    }
+    if (selection.micProfiles) {
+        selection.micProfileNames = m_micSubset;
+    }
+    if (selection.memories) {
+        selection.memoryGroups = m_memoryGroupSubset;
+    }
     return selection;
+}
+
+void ProfileImportExportDialog::chooseExportItems()
+{
+    if (!m_model) {
+        return;
+    }
+
+    QDialog picker(this);
+    picker.setWindowTitle(QStringLiteral("Choose Items to Export"));
+    picker.setMinimumSize(360, 420);
+    auto* layout = new QVBoxLayout(&picker);
+    auto* tree = new QTreeWidget(&picker);
+    tree->setHeaderHidden(true);
+    tree->setAccessibleName(QStringLiteral("Profiles and memory groups to export"));
+    layout->addWidget(tree, 1);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+
+    // One checkable branch per category that can be subset; a child is checked
+    // when it is in the current subset, or when no subset has been chosen.
+    const auto addBranch = [tree](const QString& title, const QStringList& labels,
+                                  const QList<bool>& checked) {
+        auto* top = new QTreeWidgetItem(tree, QStringList{title});
+        top->setFlags(top->flags() | Qt::ItemIsAutoTristate | Qt::ItemIsUserCheckable);
+        for (int i = 0; i < labels.size(); ++i) {
+            auto* child = new QTreeWidgetItem(top, QStringList{labels.at(i)});
+            child->setFlags(child->flags() | Qt::ItemIsUserCheckable);
+            child->setCheckState(0, checked.at(i) ? Qt::Checked : Qt::Unchecked);
+        }
+        if (labels.isEmpty()) {
+            top->setCheckState(0, Qt::Unchecked);
+            top->setDisabled(true);
+        }
+        top->setExpanded(true);
+        return top;
+    };
+    const auto namesBranch = [&addBranch](const QString& title, const QStringList& all,
+                                          const QStringList& subset) {
+        QList<bool> checked;
+        for (const QString& name : all) {
+            checked.append(subset.isEmpty() || subset.contains(name));
+        }
+        return addBranch(title, all, checked);
+    };
+
+    const QStringList globalAll = m_model->globalProfiles();
+    const QStringList txAll = m_model->transmitModel().profileList();
+    const QStringList micAll = m_model->transmitModel().micProfileList();
+    QList<MemoryGroupSelection> groupAll;
+    {
+        QSet<QString> seen;
+        for (auto it = m_model->memories().cbegin(); it != m_model->memories().cend(); ++it) {
+            const QString key = it.value().owner + QChar(0x1f) + it.value().group;
+            if (!seen.contains(key)) {
+                seen.insert(key);
+                groupAll.append({it.value().owner, it.value().group});
+            }
+        }
+    }
+    const auto sameGroup = [](const MemoryGroupSelection& a, const MemoryGroupSelection& b) {
+        return a.owner == b.owner && a.group == b.group;
+    };
+    QStringList groupLabels;
+    QList<bool> groupChecked;
+    for (const MemoryGroupSelection& g : groupAll) {
+        const QString groupName = g.group.isEmpty() ? QStringLiteral("(no group)") : g.group;
+        groupLabels.append(g.owner.isEmpty() ? groupName
+                                             : QStringLiteral("%1 / %2").arg(g.owner, groupName));
+        bool inSubset = m_memoryGroupSubset.isEmpty();
+        for (const MemoryGroupSelection& s : m_memoryGroupSubset) {
+            inSubset = inSubset || sameGroup(s, g);
+        }
+        groupChecked.append(inSubset);
+    }
+
+    QTreeWidgetItem* globalTop = namesBranch(QStringLiteral("Global Profiles"), globalAll, m_globalSubset);
+    QTreeWidgetItem* txTop = namesBranch(QStringLiteral("TX Profiles"), txAll, m_txSubset);
+    QTreeWidgetItem* micTop = namesBranch(QStringLiteral("MIC Profiles"), micAll, m_micSubset);
+    QTreeWidgetItem* groupTop = addBranch(QStringLiteral("Memory Groups"), groupLabels, groupChecked);
+
+    const QPointer<ProfileImportExportDialog> self(this);
+    const int result = picker.exec();
+    if (!self || result != QDialog::Accepted) {
+        return;
+    }
+
+    // Indices of the checked children. All checked collapses back to "whole
+    // category" (empty subset); none checked switches the category off.
+    const auto checkedRows = [](const QTreeWidgetItem* top) {
+        QList<int> rows;
+        for (int i = 0; i < top->childCount(); ++i) {
+            if (top->child(i)->checkState(0) == Qt::Checked) {
+                rows.append(i);
+            }
+        }
+        return rows;
+    };
+    const auto applyNames = [&checkedRows](const QTreeWidgetItem* top, const QStringList& all,
+                                           QStringList& subset, QCheckBox* category) {
+        const QList<int> rows = checkedRows(top);
+        subset.clear();
+        if (all.isEmpty()) {
+            return;
+        }
+        if (rows.isEmpty()) {
+            category->setChecked(false);
+            return;
+        }
+        if (rows.size() < all.size()) {
+            for (int row : rows) {
+                subset.append(all.at(row));
+            }
+        }
+        category->setChecked(true);
+    };
+    applyNames(globalTop, globalAll, m_globalSubset, m_globalProfiles);
+    applyNames(txTop, txAll, m_txSubset, m_txProfiles);
+    applyNames(micTop, micAll, m_micSubset, m_micProfiles);
+    {
+        const QList<int> rows = checkedRows(groupTop);
+        m_memoryGroupSubset.clear();
+        if (!groupAll.isEmpty()) {
+            if (rows.isEmpty()) {
+                m_memories->setChecked(false);
+            } else {
+                if (rows.size() < groupAll.size()) {
+                    for (int row : rows) {
+                        m_memoryGroupSubset.append(groupAll.at(row));
+                    }
+                }
+                m_memories->setChecked(true);
+            }
+        }
+    }
+
+    QStringList parts;
+    if (!m_globalSubset.isEmpty()) {
+        parts << QStringLiteral("%1 of %2 global").arg(m_globalSubset.size()).arg(globalAll.size());
+    }
+    if (!m_txSubset.isEmpty()) {
+        parts << QStringLiteral("%1 of %2 TX").arg(m_txSubset.size()).arg(txAll.size());
+    }
+    if (!m_micSubset.isEmpty()) {
+        parts << QStringLiteral("%1 of %2 MIC").arg(m_micSubset.size()).arg(micAll.size());
+    }
+    if (!m_memoryGroupSubset.isEmpty()) {
+        parts << QStringLiteral("%1 of %2 memory groups")
+                     .arg(m_memoryGroupSubset.size()).arg(groupAll.size());
+    }
+    m_subsetLabel->setText(parts.isEmpty()
+        ? QStringLiteral("All items in the selected categories")
+        : QStringLiteral("Subset: %1").arg(parts.join(QStringLiteral(", "))));
+    updateSelectAllFromOptions();
+    updateControls();
 }
 
 QString ProfileImportExportDialog::defaultExportPath() const
@@ -594,6 +786,9 @@ void ProfileImportExportDialog::setTransferring(bool transferring)
                            m_memories, m_preferences, m_tnf, m_xvtr, m_usbCables}) {
         if (box)
             box->setEnabled(controlsEnabled);
+    }
+    if (m_chooseItemsButton) {
+        m_chooseItemsButton->setEnabled(controlsEnabled);
     }
     if (m_exportPath)
         m_exportPath->setEnabled(controlsEnabled);

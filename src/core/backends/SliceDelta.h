@@ -146,6 +146,8 @@ struct SliceDelta {
     std::optional<double>      fmRepeaterOffsetFreq;
     std::optional<double>      txOffsetFreq;
     std::optional<int>         fmDeviation;
+    std::optional<bool>        fmToneBurst;        // fork: fm_tone_burst (1750 Hz)
+    std::optional<bool>        dfmPreDeEmphasis;   // fork: dfm_pre_de_emphasis
 
     // Step (stepList carried raw — model builds the QVector<int>)
     std::optional<int>         step;

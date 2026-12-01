@@ -153,7 +153,11 @@ void TnfModel::requestGlobalTnfEnabled(bool on)
 
 void TnfModel::clear()
 {
-    m_tnfs.clear();
+    // Fork: tell views the whole set went away (no per-id tnfRemoved here).
+    if (!m_tnfs.isEmpty()) {
+        m_tnfs.clear();
+        emit tnfsCleared();
+    }
     // The global bypass is session state too, and it has to be reset for the
     // same reason the notches are: Hl2Backend::connectRadio() puts its own
     // m_notchesEnabled back to true, and nothing on a host-DSP backend echoes

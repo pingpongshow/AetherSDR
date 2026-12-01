@@ -188,6 +188,8 @@ SliceDelta FlexSliceStatus::decodeValues(const QMap<QString, QString>& kvs)
     carry(kvs, "fm_repeater_offset_freq", d.fmRepeaterOffsetFreq);
     carry(kvs, "tx_offset_freq", d.txOffsetFreq);
     carry(kvs, "fm_deviation", d.fmDeviation);
+    carry(kvs, "fm_tone_burst", d.fmToneBurst);              // fork, fw 4.1.5
+    carry(kvs, "dfm_pre_de_emphasis", d.dfmPreDeEmphasis);   // fork
 
     // Step (step_list carried raw — model builds the QVector<int>)
     carry(kvs, "step", d.step);

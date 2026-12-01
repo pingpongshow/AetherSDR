@@ -1275,6 +1275,11 @@ void TitleBar::setHeadphoneMuted(bool muted)
 
 void TitleBar::setMasterVolume(int pct)
 {
+    // Don't fight the user: ignore external sync (e.g. delayed lineout_gain
+    // status echoes) while the slider is being dragged.
+    if (m_masterSlider->isSliderDown()) {
+        return;
+    }
     QSignalBlocker b(m_masterSlider);
     m_masterSlider->setValue(pct);
     m_masterLabel->setText(QString::number(pct));

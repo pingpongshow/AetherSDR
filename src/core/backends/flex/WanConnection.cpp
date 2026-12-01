@@ -2,6 +2,9 @@
 #include <QPointer>
 #include "core/AppSettings.h"
 #include "core/LogManager.h"
+#ifdef AETHER_GUI_TEST
+#include "testing/TxSafety.h"
+#endif
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QJsonDocument>
@@ -119,6 +122,13 @@ WanConnection::WanConnection(QObject* parent)
             if (!m_connected || write.epoch != m_sessionGeneration) {
                 return FlexCommandSession::WriteResult::NotWritten;
             }
+#ifdef AETHER_GUI_TEST
+            // GUI test builds must never key a real radio: refuse at the socket.
+            if (TxSafety::isTransmitCommand(write.command)) {
+                qCWarning(lcSmartLink) << "TX INTERLOCK (GUI test build): blocked" << write.command;
+                return FlexCommandSession::WriteResult::NotWritten;
+            }
+#endif
             const QByteArray data = CommandParser::buildCommand(write.sequence, write.command);
             if (write.command.startsWith(QStringLiteral("ping"))) {
                 m_lastPingSeq = write.sequence;

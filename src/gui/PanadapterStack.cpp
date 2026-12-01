@@ -200,6 +200,7 @@ PanadapterApplet* PanadapterStack::addPanadapter(const QString& panId)
 {
     m_seenPanIds.insert(panId);
 
+    restoreMaximized();
     if (m_pans.contains(panId))
         return m_pans[panId];
 
@@ -247,6 +248,7 @@ PanadapterApplet* PanadapterStack::addPanadapter(const QString& panId)
 
 void PanadapterStack::removePanadapter(const QString& panId)
 {
+    restoreMaximized();
     // Close floating window if this pan is floating
     if (auto* fw = m_floatingWindows.take(panId)) {
         fw->setShuttingDown(true);
@@ -449,6 +451,7 @@ QVariantMap PanadapterStack::automationRearrange(const QString& layoutId)
 
 void PanadapterStack::rearrangeLayout(const QString& layoutId)
 {
+    restoreMaximized();
     // Nothing to arrange while every non-floating applet is on loan to the
     // canvas — and bail BEFORE the float-docking loop below, which used to
     // run first: the layout dialog in canvas mode un-popped the operator's
@@ -674,6 +677,7 @@ void PanadapterStack::rearrangeLayout(const QString& layoutId)
 
 void PanadapterStack::removeAll()
 {
+    restoreMaximized();
     // Close floating windows first
     for (auto* fw : m_floatingWindows) {
         fw->takeApplet();
@@ -805,6 +809,7 @@ void PanadapterStack::rebuildDockedSplitter()
 
 void PanadapterStack::applyLayout(const QString& layoutId, const QStringList& panIds)
 {
+    restoreMaximized();
     // Announce every applet this call creates exactly once, at the end —
     // some branches go through addPanadapter(), some create inline.
     const QList<QString> preExisting = m_pans.keys();
@@ -990,6 +995,8 @@ PanadapterApplet* PanadapterStack::detachForCanvas(const QString& panId)
 {
     if (m_floatingWindows.contains(panId))
         return nullptr;
+    // Lending a pan the maximize toggle has hidden would leave it hidden.
+    restoreMaximized();
     PanadapterApplet* applet = m_pans.value(panId, nullptr);
     if (applet) {
         applet->setOnCanvas(true);
@@ -1039,8 +1046,66 @@ void PanadapterStack::returnFromCanvas(const QString& panId,
     emit dockedArrangementChanged();
 }
 
+void PanadapterStack::toggleMaximize(const QString& panId)
+{
+    if (!m_maximizedPanId.isEmpty()) {
+        const bool sameTarget = (m_maximizedPanId == panId);
+        restoreMaximized();
+        if (sameTarget) {
+            return;
+        }
+    }
+    PanadapterApplet* target = m_pans.value(panId, nullptr);
+    // A pan floating in its own window or lent to the workspace canvas is not
+    // the stack's to arrange.
+    if (!target || m_floatingWindows.contains(panId)
+        || m_lentToCanvas.contains(panId) || m_pans.size() < 2) {
+        return;
+    }
+
+    for (auto it = m_pans.constBegin(); it != m_pans.constEnd(); ++it) {
+        if (it.value() != target && !m_floatingWindows.contains(it.key())
+            && !m_lentToCanvas.contains(it.key())) {
+            it.value()->hide();
+        }
+    }
+    // Nested layouts (2h1, 2x2, …) wrap applets in child splitters; hide any
+    // child splitter left with no visible applet so it doesn't keep its space.
+    for (QSplitter* child : m_splitter->findChildren<QSplitter*>()) {
+        bool anyVisible = false;
+        for (PanadapterApplet* a : child->findChildren<PanadapterApplet*>()) {
+            if (!a->isHidden()) {
+                anyVisible = true;
+                break;
+            }
+        }
+        child->setVisible(anyVisible);
+    }
+    m_maximizedPanId = panId;
+    target->setMaximizedState(true);
+}
+
+void PanadapterStack::restoreMaximized()
+{
+    if (m_maximizedPanId.isEmpty()) {
+        return;
+    }
+    for (QSplitter* child : m_splitter->findChildren<QSplitter*>()) {
+        child->show();
+    }
+    for (auto it = m_pans.constBegin(); it != m_pans.constEnd(); ++it) {
+        if (!m_floatingWindows.contains(it.key())
+            && !m_lentToCanvas.contains(it.key())) {
+            it.value()->show();
+        }
+        it.value()->setMaximizedState(false);
+    }
+    m_maximizedPanId.clear();
+}
+
 void PanadapterStack::floatPanadapter(const QString& panId)
 {
+    restoreMaximized();
     PanadapterApplet* applet = m_pans.value(panId, nullptr);
     if (!applet || m_floatingWindows.contains(panId)) return;
 
@@ -1098,6 +1163,8 @@ void PanadapterStack::floatPanadapter(const QString& panId)
 
 void PanadapterStack::dockPanadapter(const QString& panId)
 {
+    // A docked-back pan would otherwise appear next to the maximized one.
+    restoreMaximized();
     PanFloatingWindow* fw = m_floatingWindows.take(panId);
     if (!fw) return;
 

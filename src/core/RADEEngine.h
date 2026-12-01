@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DigitalVoiceEngine.h"
 #include "TxCoordinator.h"
 #include <QObject>
 #include <QByteArray>
@@ -26,17 +27,24 @@ class Resampler;
 // TX: Mic(24kHz stereo) → 16kHz mono → LPCNet features → rade_tx() → RADE_COMP(8kHz) → 24kHz stereo → DAX TX
 // RX: DAX RX(24kHz stereo) → 8kHz mono → RADE_COMP → rade_rx() → features → FARGAN → 16kHz mono → 24kHz stereo
 //
-class RADEEngine : public QObject {
+//
+// RADEEngine is one of the DigitalVoiceEngine implementations (the other is
+// FreeDvEngine, the codec2 modes). The audio signals (rxSpeechReady,
+// txModemReady, syncChanged, snrChanged, freqOffsetChanged) are inherited
+// from that interface; the RADE-specific EOO API below is unchanged, and the
+// interface's generic setTxText() / requestEndOfOver() / textReceived() /
+// endOfOverSent() map onto it.
+class RADEEngine : public DigitalVoiceEngine {
     Q_OBJECT
 
 public:
     explicit RADEEngine(QObject* parent = nullptr);
     ~RADEEngine() override;
 
-    bool start();
-    void stop();
-    bool isActive() const;
-    bool isSynced() const;
+    bool start() override;
+    void stop() override;
+    bool isActive() const override;
+    bool isSynced() const override;
 
     // EOO timing constants referenced by MainWindow's post-eooFinished PTT-release timer.
     // kEooPlaybackMs (below) = kEooFrameMs + kEooSilenceTailMs + kEooTransportMarginMs
@@ -48,12 +56,14 @@ public:
     static QString versionString();
 
 public slots:
-    // Feed DAX RX audio (24kHz stereo int16) for decoding.
-    // channel is the DAX channel number (1-8), only processes channel 1.
-    void feedRxAudio(int channel, const QByteArray& pcm);
+    // Feed DAX RX audio (24kHz stereo float32) for decoding. The caller
+    // forwards only the RADE slice's DAX channel (1-8); `channel` is not
+    // filtered here.
+    void feedRxAudio(int channel, const QByteArray& pcm) override;
 
     // Feed mic audio (24kHz stereo float32) for encoding.
-    void feedTxAudio(const QByteArray& pcm, const AetherSDR::TxCoordinator::Context& context);
+    void feedTxAudio(const QByteArray& pcm,
+                     const AetherSDR::TxCoordinator::Context& context) override;
 
     // Request End-of-Over (EOO) transmission. Once requested, the engine
     // will finish processing any queued voice audio, then append the EOO
@@ -65,15 +75,18 @@ public slots:
     void setTxCallsign(const QString& callsign);
 
     // Flush TX encoder state (call on MOX release to prevent stale audio)
-    void resetTx(const AetherSDR::TxCoordinator::Context& context = {});
+    void resetTx(const AetherSDR::TxCoordinator::Context& context = {}) override;
+
+    // DigitalVoiceEngine generic text / end-of-over entry points.
+    // setTxText() == setTxCallsign(); requestEndOfOver() == setEooRequested(true)
+    // with endOfOverSent() emitted alongside eooFinished().
+    void setTxText(const QString& text) override;
+    void requestEndOfOver() override;
 
 signals:
-    void rxSpeechReady(const QByteArray& pcm);   // Decoded speech, 24kHz stereo int16
-    void txModemReady(const QByteArray& pcm, const AetherSDR::TxCoordinator::Context& context);
+    // Inherited: rxSpeechReady, txModemReady, syncChanged, snrChanged,
+    // freqOffsetChanged, textReceived, endOfOverSent.
     void eooFinished(quint64 requestId); // original request, after EOO and silence tail
-    void syncChanged(bool synced);
-    void snrChanged(float snrDb);
-    void freqOffsetChanged(float hz);
     void eooCallsignReceived(const QString& callsign);
 
 private:

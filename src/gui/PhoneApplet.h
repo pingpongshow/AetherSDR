@@ -57,6 +57,7 @@ public:
 private:
     void buildUI();
     void syncFromModel();
+    void syncPermissions();
 
     TransmitModel* m_model{nullptr};
 

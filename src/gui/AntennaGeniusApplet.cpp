@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "AntennaGeniusApplet.h"
 #include "CanonIndicators.h"
 #include "PeripheralConnectionSource.h"
@@ -295,10 +296,14 @@ void AntennaGeniusApplet::buildUI()
         if (m_model->isConnected()) {
             m_model->disconnectFromDevice();
         } else {
-            int idx = m_deviceCombo->currentIndex();
-            auto devices = m_model->discoveredDevices();
-            if (idx >= 0 && idx < devices.size()) {
-                attemptDirectConnection(devices[idx], true);
+            // Match by serial, not position: devices can drop out of the
+            // discovered list (stale-device pruning) independently of the combo.
+            const QString serial = m_deviceCombo->currentData().toString();
+            const auto devices = m_model->discoveredDevices();
+            const auto it = std::find_if(devices.cbegin(), devices.cend(),
+                [&serial](const AgDeviceInfo& d) { return d.serial == serial; });
+            if (!serial.isEmpty() && it != devices.cend()) {
+                attemptDirectConnection(*it, true);
             } else {
                 // No discovered device selected — try manual IP.
                 tryManualConnect();
@@ -396,6 +401,12 @@ void AntennaGeniusApplet::setModel(AntennaGeniusModel* model)
         if (!AntennaGeniusModel::isShackSwitch(info) && !m_model->isConnected() && m_deviceCombo->count() == 1
             && PeripheralSettings::autoConnect(QStringLiteral("ag"))) {
             attemptDirectConnection(info);
+        }
+    });
+    connect(m_model, &AntennaGeniusModel::deviceLost, this, [this](const QString& serial) {
+        const int idx = m_deviceCombo->findData(serial);
+        if (idx >= 0) {
+            m_deviceCombo->removeItem(idx);
         }
     });
 

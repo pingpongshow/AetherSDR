@@ -5,6 +5,7 @@
 #include <QMetaType>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <cmath>
 #include <optional>
 #include <variant>
@@ -23,6 +24,10 @@ struct PanPixelDimensions { int width; int height; };
 enum class PanDisplayField {
     Geometry, Band, LevelRange, Pixels, SpectrumPoints, Average, FrameRate,
     WeightedAverage, RfGain, Wnb, WnbLevel, LoopA, LoopB, NoiseFloorPosition, NoiseFloorEnabled, DaxIqChannel,
+    // Fork: N1MM+ spectrum forwarding (FlexLib Panadapter.LoggerDisplay*,
+    // "display pan set <pan> n1mm_*="). Must stay before WaterfallRate:
+    // targetsWaterfall() is a range test.
+    N1mmSpectrumEnabled, N1mmAddress, N1mmPort, N1mmRadio,
     WaterfallRate, WaterfallColorGain, WaterfallBlackLevel, WaterfallAutoBlack,
     WaterfallDefaults, Count
 };
@@ -90,12 +95,29 @@ struct PanDisplayRequest {
             }
             return true;
         }
+        if (field == Field::N1mmAddress) {
+            // IPv4 dotted quad only; a value, never command grammar.
+            const QString* address = std::get_if<QString>(&value);
+            if (!address) { return false; }
+            const QStringList octets = address->split(QLatin1Char('.'));
+            if (octets.size() != 4) { return false; }
+            for (const QString& octet : octets) {
+                bool ok = false;
+                const int part = octet.toInt(&ok);
+                if (!ok || octet.isEmpty() || octet.size() > 3 || part < 0 || part > 255) { return false; }
+                for (const QChar character : octet) {
+                    if (character < QLatin1Char('0') || character > QLatin1Char('9')) { return false; }
+                }
+            }
+            return true;
+        }
         if (field == Field::WaterfallDefaults) {
             const bool* initialize = std::get_if<bool>(&value);
             return initialize && *initialize;
         }
         if (field == Field::WeightedAverage || field == Field::Wnb || field == Field::LoopA || field == Field::LoopB
-            || field == Field::NoiseFloorEnabled || field == Field::WaterfallAutoBlack) {
+            || field == Field::NoiseFloorEnabled || field == Field::WaterfallAutoBlack
+            || field == Field::N1mmSpectrumEnabled) {
             return std::holds_alternative<bool>(value);
         }
         const int* number = std::get_if<int>(&value);
@@ -109,6 +131,8 @@ struct PanDisplayRequest {
         case Field::WaterfallRate: return *number >= 1 && *number <= 100;
         case Field::RfGain: return *number >= -1000 && *number <= 1000;
         case Field::NoiseFloorPosition: return *number >= 0 && *number <= 100;
+        case Field::N1mmPort: return *number >= 1 && *number <= 65535;
+        case Field::N1mmRadio: return *number == 1 || *number == 2;
         default: return false;
         }
     }

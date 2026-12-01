@@ -530,4 +530,64 @@ bool PanadapterModel::applyDisplayValues(const DisplayValues& v, const std::func
     return true;
 }
 
+// ── Fork: loop + N1MM+ spectrum forwarding requests ─────────────────────────
+
+void PanadapterModel::emitN1mmChanged()
+{
+    emit n1mmSpectrumChanged(m_n1mmEnabled, m_n1mmAddress, m_n1mmPort, m_n1mmRadio);
+}
+
+void PanadapterModel::setLoopA(bool on)
+{
+    // No optimistic update: the radio echoes loopa on the pan and its slices.
+    emit displayRequested({PanDisplayField::LoopA, on});
+}
+
+void PanadapterModel::setLoopB(bool on)
+{
+    emit displayRequested({PanDisplayField::LoopB, on});
+}
+
+void PanadapterModel::setN1mmSpectrumEnabled(bool on)
+{
+    // No equality guard on n1mm_* setters: fw 4.1.5 never reports these keys,
+    // so the local value may not match what the radio actually holds.
+    m_n1mmEnabled = on;
+    emit displayRequested({PanDisplayField::N1mmSpectrumEnabled, on});
+    emitN1mmChanged();
+}
+
+void PanadapterModel::setN1mmAddress(const QString& address)
+{
+    const QString trimmed = address.trimmed();
+    const PanDisplayRequest request{PanDisplayField::N1mmAddress, trimmed};
+    if (!request.valid()) {
+        qCWarning(lcProtocol) << "PanadapterModel: rejecting invalid n1mm_address" << address;
+        return;
+    }
+    m_n1mmAddress = trimmed;
+    emit displayRequested(request);
+    emitN1mmChanged();
+}
+
+void PanadapterModel::setN1mmPort(quint16 port)
+{
+    if (port == 0) {
+        return;
+    }
+    m_n1mmPort = port;
+    emit displayRequested({PanDisplayField::N1mmPort, static_cast<int>(port)});
+    emitN1mmChanged();
+}
+
+void PanadapterModel::setN1mmRadio(int radio)
+{
+    if (radio != 1 && radio != 2) {
+        return;
+    }
+    m_n1mmRadio = radio;
+    emit displayRequested({PanDisplayField::N1mmRadio, radio});
+    emitN1mmChanged();
+}
+
 } // namespace AetherSDR

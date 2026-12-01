@@ -28,6 +28,8 @@ struct SliceControlRequest {
         DiguOffset, TxSlice, ActiveSlice, Record, Play, FmToneMode, FmToneValue,
         FmRxToneValue, FmDtcs, RepeaterDirection, RepeaterOffset, TxOffset,
         FmDeviation, RfGain, Diversity, EscEnabled, EscGain, EscPhase, RepeaterRecall,
+        // Fork: FlexLib Slice.FMTX1750 / Slice.DFMPreDeEmphasis (fw 4.1.5).
+        FmToneBurst, DfmPreDeEmphasis,
         Count
     };
     using Value = std::variant<bool, int, double, QString, IncrementalTuning,
@@ -48,7 +50,9 @@ struct TransmitControlRequest {
         ExpanderEnabled, ExpanderLevel, Filter, CwSpeed, CwPitch, CwBreakIn,
         CwDelay, CwSidetone, CwIambic, CwIambicMode, CwSwap, CwlEnabled,
         CwMonitorGain, CwMonitorPan, TxProfile, MicProfile, ApdEnabled,
-        ApdSampler, ApdReset, AtuMemories, AtuClear, PttMicOverride, Count
+        ApdSampler, ApdReset, AtuMemories, AtuClear, PttMicOverride,
+        // Fork: FlexLib Radio.TXSBMonitorPan / Radio.TXInhibit (fw 4.1.5).
+        SbMonitorPan, TxInhibit, Count
     };
     using Value = std::variant<bool, int, QString, ProcessorSetting, VoxSetting,
                                MonitorSetting, TxPassband, ApdSamplerSetting>;
@@ -98,6 +102,7 @@ inline bool SliceControlRequest::valid() const
     case Field::RfGain: return integer != nullptr;
     case Field::TxSlice: case Field::ActiveSlice: case Field::Record: case Field::Play:
     case Field::Diversity: case Field::EscEnabled:
+    case Field::FmToneBurst: case Field::DfmPreDeEmphasis:
         return std::holds_alternative<bool>(value);
     case Field::TxAntenna: case Field::FmToneMode: case Field::RepeaterDirection:
         return text && controlTextValid(*text);
@@ -131,7 +136,7 @@ inline bool TransmitControlRequest::valid() const
     switch (field) {
     case Field::RfPower: case Field::TunePower: case Field::MicGain:
     case Field::AmCarrier: case Field::ExpanderLevel:
-    case Field::CwMonitorGain: case Field::CwMonitorPan:
+    case Field::CwMonitorGain: case Field::CwMonitorPan: case Field::SbMonitorPan:
         return integer && *integer >= 0 && *integer <= 100;
     case Field::CwSpeed: return integer && *integer >= 5 && *integer <= 100;
     case Field::CwPitch: return integer && *integer >= 100 && *integer <= 6000;
@@ -165,7 +170,7 @@ inline bool TransmitControlRequest::valid() const
     case Field::ExpanderEnabled: case Field::CwBreakIn: case Field::CwSidetone:
     case Field::CwIambic: case Field::CwSwap: case Field::CwlEnabled:
     case Field::ApdEnabled: case Field::ApdReset: case Field::AtuMemories: case Field::AtuClear:
-    case Field::PttMicOverride:
+    case Field::PttMicOverride: case Field::TxInhibit:
         return std::holds_alternative<bool>(value);
     case Field::Count: return false;
     }
@@ -201,6 +206,8 @@ inline QString SliceControlRequest::label() const
     case Field::EscGain: return QStringLiteral("esc gain");
     case Field::EscPhase: return QStringLiteral("esc phase");
     case Field::RepeaterRecall: return QStringLiteral("repeater recall");
+    case Field::FmToneBurst: return QStringLiteral("fm tone burst");
+    case Field::DfmPreDeEmphasis: return QStringLiteral("dfm pre de emphasis");
     case Field::Count: break;
     }
     return QStringLiteral("invalid control");
@@ -247,6 +254,8 @@ inline QString TransmitControlRequest::label() const
     case Field::ApdReset: return QStringLiteral("apd reset");
     case Field::AtuMemories: return QStringLiteral("atu memories");
     case Field::PttMicOverride: return QStringLiteral("ptt mic override");
+    case Field::SbMonitorPan: return QStringLiteral("sb monitor pan");
+    case Field::TxInhibit: return QStringLiteral("tx inhibit");
     case Field::AtuClear: return QStringLiteral("atu clear");
     case Field::Count: break;
     }

@@ -913,6 +913,60 @@ void RxApplet::buildUI()
             m_fmLayout->addLayout(row);
         }
 
+        // Deviation | 1750 Hz tone burst
+        {
+            auto* row = new QHBoxLayout;
+            row->setSpacing(4);
+            auto* lbl = new QLabel("Dev:");
+            lbl->setStyleSheet(kDimLabelStyle);
+            row->addWidget(lbl);
+
+            // FlexLib Slice.FMDeviation is a free int (Hz); FM=5000, NFM=2500
+            // are the radio's standard values (fw 4.1.5 reports 5000 in FM).
+            m_fmDevCmb = new GuardedComboBox;
+            m_fmDevCmb->addItem("2.5 kHz", 2500);
+            m_fmDevCmb->addItem("5.0 kHz", 5000);
+            m_fmDevCmb->setCurrentIndex(1);
+            AetherSDR::applyComboStyle(m_fmDevCmb);
+            row->addWidget(m_fmDevCmb, 1);
+
+            connect(m_fmDevCmb, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                    this, [this](int idx) {
+                if (m_fmDevCmb->signalsBlocked() || idx < 0) {
+                    return;
+                }
+                if (m_slice) {
+                    m_slice->setFmDeviation(m_fmDevCmb->itemData(idx).toInt());
+                }
+            });
+
+            m_toneBurstBtn = mkToggle("1750", nullptr, kBlueActive());
+            m_toneBurstBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            m_toneBurstBtn->setFixedWidth(40);
+            connect(m_toneBurstBtn, &QPushButton::toggled, this, [this](bool on) {
+                if (m_toneBurstBtn->signalsBlocked() || !m_slice) {
+                    return;
+                }
+                m_slice->setFmToneBurst(on);
+            });
+            row->addWidget(m_toneBurstBtn);
+
+            m_fmLayout->addLayout(row);
+        }
+
+        // DFM pre-/de-emphasis (visible only in DFM mode)
+        {
+            m_dfmEmphBtn = mkToggle("Pre/De-Emphasis", nullptr, kBlueActive());
+            m_dfmEmphBtn->setVisible(false);
+            connect(m_dfmEmphBtn, &QPushButton::toggled, this, [this](bool on) {
+                if (m_dfmEmphBtn->signalsBlocked() || !m_slice) {
+                    return;
+                }
+                m_slice->setDfmPreDeEmphasis(on);
+            });
+            m_fmLayout->addWidget(m_dfmEmphBtn);
+        }
+
         leftCol->addWidget(m_fmContainer);
     }
 
@@ -1350,6 +1404,12 @@ void RxApplet::buildUI()
     m_simplexBtn->setAccessibleName("Simplex");
     m_offsetUp->setAccessibleName("Offset up");
     m_revBtn->setAccessibleName("Reverse offset");
+    m_fmDevCmb->setAccessibleName("FM deviation");
+    m_fmDevCmb->setToolTip("FM transmit deviation.");
+    m_toneBurstBtn->setAccessibleName("1750 Hz tone burst");
+    m_toneBurstBtn->setToolTip("Send a 1750 Hz tone burst on transmit (repeater access, EU).");
+    m_dfmEmphBtn->setAccessibleName("DFM pre-emphasis and de-emphasis");
+    m_dfmEmphBtn->setToolTip("Enable pre-emphasis on transmit and de-emphasis on receive in DFM mode.");
 
     root->addStretch();
 }
@@ -3207,6 +3267,30 @@ void RxApplet::connectSlice(SliceModel* s)
         updateOffsetDirButtons();
     });
 
+    // Deviation
+    syncFmDeviation(s->fmDeviation());
+    connect(s, &SliceModel::fmDeviationChanged, this, &RxApplet::syncFmDeviation);
+
+    // 1750 Hz tone burst
+    {
+        QSignalBlocker b(m_toneBurstBtn);
+        m_toneBurstBtn->setChecked(s->fmToneBurst());
+    }
+    connect(s, &SliceModel::fmToneBurstChanged, this, [this](bool on) {
+        QSignalBlocker b(m_toneBurstBtn);
+        m_toneBurstBtn->setChecked(on);
+    });
+
+    // DFM pre/de-emphasis
+    {
+        QSignalBlocker b(m_dfmEmphBtn);
+        m_dfmEmphBtn->setChecked(s->dfmPreDeEmphasis());
+    }
+    connect(s, &SliceModel::dfmPreDeEmphasisChanged, this, [this](bool on) {
+        QSignalBlocker b(m_dfmEmphBtn);
+        m_dfmEmphBtn->setChecked(on);
+    });
+
     // REV — derive from txOffsetFreq sign vs direction
     if (!usesTransmitFrequencyCheck()) {
         QSignalBlocker b(m_revBtn);
@@ -3216,6 +3300,20 @@ void RxApplet::connectSlice(SliceModel* s)
     // Step size — sync from radio's per-slice step and step_list
     syncStepFromSlice(s->stepHz(), s->stepList());
     connect(s, &SliceModel::stepChanged, this, &RxApplet::syncStepFromSlice);
+}
+
+void RxApplet::syncFmDeviation(int hz)
+{
+    QSignalBlocker b(m_fmDevCmb);
+    int idx = m_fmDevCmb->findData(hz);
+    if (idx < 0 && hz > 0) {
+        // Radio reported a non-standard deviation — show it rather than lie.
+        m_fmDevCmb->addItem(QString("%1 kHz").arg(hz / 1000.0, 0, 'f', 1), hz);
+        idx = m_fmDevCmb->count() - 1;
+    }
+    if (idx >= 0) {
+        m_fmDevCmb->setCurrentIndex(idx);
+    }
 }
 
 void RxApplet::disconnectSlice(SliceModel* s)
@@ -3490,6 +3588,7 @@ void RxApplet::updateModeSettings(const QString& mode)
     // non-FM mode is active. Re-evaluate those child visibilities when the
     // containing FM panel becomes eligible again (PR #5203 review).
     configureFmToneControls();
+    m_dfmEmphBtn->setVisible(mode == "DFM");
     m_agcContainer->setVisible(!isFM);
     m_ritContainer->setVisible(!isFM);
     m_xitContainer->setVisible(!isFM);

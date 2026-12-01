@@ -128,7 +128,12 @@ void FreeDvClient::onWsDisconnected()
     }
 
     // Auto-reconnect with exponential backoff
-    int delay = std::min(InitialReconnectDelayMs * (1 << m_reconnectAttempts),
+    // Clamp the exponent: the attempt counter keeps growing through a long
+    // outage, and InitialReconnectDelayMs * (1 << 19) overflows int to a
+    // negative delay, which QTimer refuses to start — the client then never
+    // reconnects.
+    const int shift = std::min(m_reconnectAttempts, 8);
+    int delay = std::min(InitialReconnectDelayMs * (1 << shift),
                          MaxReconnectDelayMs);
     qCDebug(lcDxCluster) << "FreeDvClient: disconnected, reconnecting in" << delay << "ms";
     emit rawLineReceived(QString("--- Disconnected, reconnecting in %1s ---").arg(delay / 1000));
@@ -578,11 +583,17 @@ void FreeDvClient::reportFreqChange(double freqMhz)
     });
 }
 
+void FreeDvClient::setReportMode(const QString& mode)
+{
+    // Empty restores the default; the server keys its mode column on this.
+    m_reportMode = mode.isEmpty() ? QStringLiteral("RADEV1") : mode;
+}
+
 void FreeDvClient::reportTxState(bool transmitting)
 {
     if (!m_reportingEnabled || !m_connected.load()) return;
     sendEvent("tx_report", QJsonObject{
-        {"mode",         QString("RADEV1")},
+        {"mode",         m_reportMode},
         {"transmitting", transmitting}
     });
 }
@@ -623,7 +634,7 @@ void FreeDvClient::updateRxCallsign(const QString& callsign)
     qCDebug(lcDxCluster) << "FreeDvClient: sending immediate rx_report for EOO callsign" << callsign;
     sendEvent("rx_report", QJsonObject{
         {"callsign", m_rxCallsign},
-        {"mode",     QString("RADEV1")},
+        {"mode",     m_reportMode},
         {"snr",      static_cast<int>(m_lastSnr)}
     });
 }
@@ -636,7 +647,7 @@ void FreeDvClient::onSnrTimer()
                          << m_rxCallsign << "' snr=" << m_lastSnr;
     sendEvent("rx_report", QJsonObject{
         {"callsign", m_rxCallsign},
-        {"mode",     QString("RADEV1")},
+        {"mode",     m_reportMode},
         {"snr",      static_cast<int>(m_lastSnr)}
     });
 }

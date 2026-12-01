@@ -4158,6 +4158,7 @@ ReceiveDispatch Hl2Backend::requestSliceControl(int sliceId, const SliceControlR
     case Field::RepeaterDirection: case Field::RepeaterOffset: case Field::TxOffset:
     case Field::FmDeviation: case Field::RfGain: case Field::Diversity:
     case Field::EscEnabled: case Field::EscGain: case Field::EscPhase:
+    case Field::FmToneBurst: case Field::DfmPreDeEmphasis:
     case Field::RepeaterRecall: case Field::Count:
         return ReceiveDispatch::Unsupported;
     }
@@ -4203,6 +4204,7 @@ ReceiveDispatch Hl2Backend::requestTransmitControl(const TransmitControlRequest&
     case Field::ExpanderLevel: case Field::CwlEnabled: case Field::TxProfile:
     case Field::MicProfile: case Field::ApdEnabled: case Field::ApdSampler:
     case Field::ApdReset: case Field::AtuMemories: case Field::AtuClear:
+    case Field::SbMonitorPan: case Field::TxInhibit:
     case Field::PttMicOverride: case Field::Count:
         return ReceiveDispatch::Unsupported;
     }

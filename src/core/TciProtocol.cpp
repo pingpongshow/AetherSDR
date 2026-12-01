@@ -12,6 +12,7 @@
 #include "models/TransmitModel.h"
 #include "models/EqualizerModel.h"
 #include "models/SpotModel.h"
+#include "models/TnfModel.h"
 #include "models/DaxIqModel.h"
 
 #include <QList>
@@ -1163,9 +1164,17 @@ QString TciProtocol::cmdCwMacrosSpeed(const QStringList& args, bool /*isSet*/)
 
 QString TciProtocol::cmdCwMsg(const QStringList& args)
 {
-    if (args.isEmpty()) return {};
-    // cw_msg:text — send CW macro text
-    QString text = args.join(',');  // rejoin in case text had commas
+    if (!m_model || args.isEmpty()) return {};
+    // TCI spec form: cw_msg:<trx>,<before>,<callsign>,<after> — the receiver
+    // index is an address, not message text, and must not be keyed. The
+    // legacy free-text form (cw_msg:<text>) is still accepted unchanged.
+    QString text;
+    int trx = 0;
+    if (args.size() >= 4 && argToInt(args, 0, trx)) {
+        text = args[1] + args[2] + args.mid(3).join(',');
+    } else {
+        text = args.join(',');  // rejoin in case text had commas
+    }
     if (text.isEmpty()) return {};
     QMetaObject::invokeMethod(m_model, [model = m_model, text]() {
         // Capability check runs HERE, on the model's thread, not in the caller:
@@ -2107,18 +2116,22 @@ QString TciProtocol::cmdRxDseEnable(const QStringList& args, bool isSet)
 
 QString TciProtocol::cmdRxNfEnable(const QStringList& args, bool isSet)
 {
-    // Notch filter module — maps to TNF global enable
-    // For now, acknowledge only (TNF is per-notch, not a global toggle in the
-    // same way)
-    static bool nfEnabled = true;
-    if (args.isEmpty()) return {};
+    // Notch filter module — maps to the TNF global enable.
+    if (args.isEmpty() || !m_model) return {};
     int trx = 0;
     if (!argToInt(args, 0, trx)) return {};
-    if (!isSet)
+    if (!isSet) {
         return QStringLiteral("rx_nf_enable:%1,%2;")
-                   .arg(trx).arg(nfEnabled ? "true" : "false");
+                   .arg(trx).arg(m_model->tnfModel().globalEnabled() ? "true" : "false");
+    }
     if (args.size() < 2) return {};
-    if (!argToBool(args, 1, nfEnabled)) return {};
+    bool on = false;
+    if (!argToBool(args, 1, on)) return {};
+    QMetaObject::invokeMethod(m_model, [model = m_model, on]() {
+        model->tnfModel().requestGlobalTnfEnabled(on);
+    }, Qt::QueuedConnection);
+    m_pendingNotification = QStringLiteral("rx_nf_enable:%1,%2;")
+                                .arg(trx).arg(on ? "true" : "false");
     return {};
 }
 

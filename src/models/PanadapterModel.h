@@ -201,6 +201,25 @@ public:
     void setWide(bool wide);
     bool loopA() const { return m_loopA; }
     bool loopB() const { return m_loopB; }
+    // Fork convenience: same request MainWindow sends for the applet's loop
+    // buttons (PanDisplayField::LoopA/LoopB via displayRequested). Radio-
+    // authoritative: state follows the status echo (loopChanged).
+    void setLoopA(bool on);
+    void setLoopB(bool on);
+
+    // Fork: N1MM+ spectrum forwarding (FlexLib Panadapter.LoggerDisplay*).
+    // Stored radio-side per pan — never persisted client-side. FlexLib does
+    // not parse n1mm_* status keys and fw 4.1.5 does not report them, so the
+    // setters update this model optimistically (not Multi-Flex synchronised).
+    static constexpr quint16 kN1mmDefaultPort = 13064;  // N1MM+ spectrum listen port
+    bool n1mmSpectrumEnabled() const { return m_n1mmEnabled; }
+    QString n1mmAddress() const { return m_n1mmAddress; }
+    quint16 n1mmPort() const { return m_n1mmPort; }
+    int n1mmRadio() const { return m_n1mmRadio; }
+    void setN1mmSpectrumEnabled(bool on);
+    void setN1mmAddress(const QString& address);  // IPv4 dotted quad
+    void setN1mmPort(quint16 port);
+    void setN1mmRadio(int radio);                 // 1 or 2
     // Dispatch evidence is deliberately distinct from radio status. Flex 4.2.18
     // can ACK a display setter without echoing status to the setting client.
     void setRequestedFftSettings(int average, int fps);
@@ -285,6 +304,12 @@ signals:
     void wnbStateChanged(bool active, int level, bool updating);
     void wideChanged(bool active);
     void loopChanged(bool loopA, bool loopB);
+    // Fork: N1MM+ spectrum forwarding settings changed (optimistic).
+    void n1mmSpectrumChanged(bool enabled, const QString& address,
+                             quint16 port, int radio);
+    // Fork: a typed display request from this pan's own setters (loops, N1MM).
+    // RadioModel routes it through requestPanDisplay(); never raw grammar.
+    void displayRequested(const AetherSDR::PanDisplayRequest& request);
     void fpsChanged(int fps);
     void fftProvenanceChanged();
     void fpsReported(int fps);
@@ -352,6 +377,11 @@ private:
     bool        m_wideActive{false};
     bool        m_loopA{false};
     bool        m_loopB{false};
+    bool        m_n1mmEnabled{false};
+    QString     m_n1mmAddress{QStringLiteral("127.0.0.1")};
+    quint16     m_n1mmPort{kN1mmDefaultPort};
+    int         m_n1mmRadio{1};
+    void emitN1mmChanged();
     int         m_wnbLevel{50};
     int         m_radioReportedAverage{-1};
     int         m_radioReportedFps{-1};

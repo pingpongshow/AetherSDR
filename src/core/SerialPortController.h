@@ -96,8 +96,16 @@ public:
     static void seedStartupSettings();
 
 public slots:
+    // PTT pins: asserted while transmitting in any mode.
     void setTransmitting(bool tx);
+    // CW Key pins: follow the local straight-key key-down state.
     void setCwKeyDown(bool down);
+    // CW PTT pins: asserted while (a) the radio is transmitting for us with
+    // the TX slice in CW/CWL (break-in, CWX, radio keyer) or (b) a local key
+    // or paddle is held — so the output leads the interlock on key-down and
+    // follows the break-in hang time on release.
+    void setCwTransmitting(bool cwTx);
+    void setCwActivity(bool active);
 
 signals:
     void externalPttChanged(bool active, const TxCoordinator::Request& input);
@@ -136,7 +144,11 @@ private:
     void updatePolling();
     void reportOpenFailure(const SerialOpenFailure& failure);
 
+    void applyCwPtt();
+
     // Output state
+    bool m_cwTransmitting{false};
+    bool m_cwActivity{false};
     PinFunction m_dtrFn{PinFunction::None};
     PinFunction m_rtsFn{PinFunction::None};
     bool m_dtrActiveHigh{true};

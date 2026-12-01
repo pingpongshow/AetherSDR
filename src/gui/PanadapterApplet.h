@@ -70,6 +70,7 @@ public:
 #endif
 
     // CW decode panel
+    void setMaximizedState(bool maximized);  // swap □/❐ glyph + tooltip
     void setCwPanelVisible(bool visible);
     // The four CW confidence colors, lowest cost (green) to highest (red).
     static QString cwCostColor(float cost);

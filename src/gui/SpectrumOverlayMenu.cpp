@@ -15,6 +15,7 @@
 #include "FftTraceDecomb.h"
 #include "FftTraceSmoothing.h"
 #include "ComboStyle.h"
+#include "N1mmSpectrumDialog.h"
 #include "Theme.h"
 #include "core/GpuSelector.h"
 #include "models/SliceModel.h"
@@ -2500,6 +2501,46 @@ void SpectrumOverlayMenu::buildDisplayPanel()
         ++row;
     }
 
+    // ── Fork additions: cursor frequency label, N1MM+ spectrum forwarding ──
+    // Kept as rows of their own rather than a fifth toggle in the row above,
+    // which is already at the panel's width.
+    {
+        auto* lbl = new QLabel("Cursor:");
+        lbl->setStyleSheet(labelStyle);
+        grid->addWidget(lbl, row, 0);
+        m_cursorFreqBtn = new QPushButton("Freq Label");
+        m_cursorFreqBtn->setObjectName("displayCursorFreqBtn");
+        m_cursorFreqBtn->setCheckable(true);
+        m_cursorFreqBtn->setFixedHeight(18);
+        m_cursorFreqBtn->setStyleSheet(btnStyle);
+        m_cursorFreqBtn->setToolTip(
+            "Show the frequency under the mouse cursor as a label on the panadapter.");
+        m_cursorFreqBtn->setAccessibleName("Cursor frequency label");
+        connect(m_cursorFreqBtn, &QPushButton::toggled, this, [this](bool on) {
+            emit cursorFreqLabelChanged(on);
+        });
+        grid->addWidget(m_cursorFreqBtn, row, 1, 1, 3);
+        ++row;
+    }
+    {
+        auto* lbl = new QLabel("N1MM+:");
+        lbl->setStyleSheet(labelStyle);
+        grid->addWidget(lbl, row, 0);
+        m_n1mmBtn = new QPushButton("Spectrum...");
+        m_n1mmBtn->setObjectName("displayN1mmSpectrumBtn");
+        m_n1mmBtn->setFixedHeight(18);
+        m_n1mmBtn->setStyleSheet(btnStyle);
+        m_n1mmBtn->setToolTip("Configure forwarding of this panadapter's spectrum to N1MM+ "
+                              "Logger (stored in the radio).");
+        m_n1mmBtn->setAccessibleName("N1MM spectrum forwarding settings");
+        connect(m_n1mmBtn, &QPushButton::clicked, this, [this] {
+            hideAllSubPanels();
+            openN1mmSpectrumDialog();
+        });
+        grid->addWidget(m_n1mmBtn, row, 1, 1, 3);
+        ++row;
+    }
+
     makeHeader("3D VIEW");
 
     // ── Spectrum render mode (2D waterfall vs 3DSS) ───────────────────────
@@ -3142,8 +3183,13 @@ void SpectrumOverlayMenu::syncExtraDisplaySettings(bool blankerOn, float blanker
                                                     const QColor& bgFillColor,
                                                     int freqScaleFontPt,
                                                     int fftSmoothing,
-                                                    int fftDecombHz)
+                                                    int fftDecombHz,
+                                                    bool cursorFreqLabel)
 {
+    if (m_cursorFreqBtn) {
+        QSignalBlocker b(m_cursorFreqBtn);
+        m_cursorFreqBtn->setChecked(cursorFreqLabel);
+    }
     if (m_decombHzSlider) {
         QSignalBlocker b(m_decombHzSlider);
         m_decombHzSlider->setValue(fftDecombHz);
@@ -3587,6 +3633,27 @@ void SpectrumOverlayMenu::refreshScopeModeButtons()
         m_scopeModeBtns[i]->setAccessibleDescription(reason);
         m_scopeModeBtns[i]->setToolTip(available ? m_scopeModeRow->toolTip() : reason);
     }
+}
+
+// Fork: per-pan N1MM+ spectrum forwarding settings. The dialog is bound to
+// one PanadapterModel, so it is dropped when this menu's pan changes.
+void SpectrumOverlayMenu::openN1mmSpectrumDialog()
+{
+    if (!m_panadapter) {
+        return;
+    }
+    if (m_n1mmDialog && m_n1mmDialogPan != m_panadapter) {
+        m_n1mmDialog->close();
+        m_n1mmDialog->deleteLater();
+        m_n1mmDialog.clear();
+    }
+    if (!m_n1mmDialog) {
+        m_n1mmDialog = new N1mmSpectrumDialog(m_panadapter, window());
+        m_n1mmDialogPan = m_panadapter;
+    }
+    m_n1mmDialog->show();
+    m_n1mmDialog->raise();
+    m_n1mmDialog->activateWindow();
 }
 
 void SpectrumOverlayMenu::setLoopState(bool loopA, bool loopB)

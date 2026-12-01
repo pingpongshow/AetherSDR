@@ -720,6 +720,7 @@ RadioCapabilities FlexBackend::capabilities() const
         PanField::LevelRange, PanField::Pixels, PanField::Average, PanField::FrameRate,
         PanField::WeightedAverage, PanField::RfGain, PanField::Wnb, PanField::WnbLevel, PanField::LoopA, PanField::LoopB,
         PanField::NoiseFloorPosition, PanField::NoiseFloorEnabled, PanField::DaxIqChannel, PanField::WaterfallRate,
+        PanField::N1mmSpectrumEnabled, PanField::N1mmAddress, PanField::N1mmPort, PanField::N1mmRadio,
         PanField::WaterfallColorGain, PanField::WaterfallBlackLevel, PanField::WaterfallAutoBlack,
         PanField::WaterfallDefaults}, {PanGeometryComponent::Center, PanGeometryComponent::Bandwidth},
         // A repeated `display pan set <id> rfgain=N` changes nothing (#7445).

@@ -145,6 +145,10 @@ public:
     // outlast that turn plus the deferred refreshAfterReparent().
     static constexpr int kFloatingRestoreSettleMs = 5000;
 
+    // Maximize one docked pan within the stack (hides the others); calling
+    // again for the same pan restores the previous layout.
+    void toggleMaximize(const QString& panId);
+    void restoreMaximized();
     void prepareShutdown();
 
 signals:
@@ -202,6 +206,7 @@ private:
     // restoreFloatingState(), which consumes it.
     int m_floatingRestoreAbandonedCount{0};
     QTimer* m_floatingRestoreSettleTimer{nullptr};
+    QString m_maximizedPanId;  // empty when no pan is maximized
 };
 
 } // namespace AetherSDR

@@ -80,17 +80,20 @@ ParsedMessage CommandParser::parseLine(const QString& rawLine)
 
     case 'R': {
         // R<seq>|<code>|<message_body>
+        //
+        // Only the first two fields are delimited; the body is everything after
+        // the second '|' and may itself contain '|' (e.g. meter and profile
+        // list responses). Splitting on '|' and taking parts[2] silently
+        // truncated those at the first embedded pipe.
         msg.type = MessageType::Response;
-        const QStringList parts = body.split('|');
-        if (parts.size() >= 1) msg.sequence   = parts[0].toUInt();
-        if (parts.size() >= 2) {
+        // (fork fix kept on top of upstream's unsigned result-code parsing.)
+        const auto parseResultCode = [&msg](const QString& code) {
             // SmartSDR result codes are unsigned 32-bit values. Fatal codes
             // such as F3000001 have the high bit set; QString::toInt() rejects
             // them as overflow and returns zero, which would turn a fatal
             // rejection into an apparent success. Preserve the protocol bit
             // pattern in the legacy int callback type.
             bool ok = false;
-            const QString& code = parts[1];
             const bool hexOnly = !code.isEmpty() && code.size() <= 8
                 && std::all_of(code.begin(), code.end(), [](QChar ch) {
                     return (ch >= u'0' && ch <= u'9') || (ch >= u'a' && ch <= u'f')
@@ -100,11 +103,24 @@ ParsedMessage CommandParser::parseLine(const QString& rawLine)
             if (hexOnly && ok) {
                 msg.resultCode = static_cast<int>(resultCode);
             }
+        };
+
+        const qsizetype p1 = body.indexOf('|');
+        if (p1 < 0) {
+            msg.sequence = body.toUInt();
+            break;
         }
-        if (parts.size() >= 3) {
-            msg.object = parts[2];
-            msg.kvs    = parseKVs(parts[2]);
+        msg.sequence = body.left(p1).toUInt();
+
+        const qsizetype p2 = body.indexOf('|', p1 + 1);
+        if (p2 < 0) {
+            parseResultCode(body.mid(p1 + 1));
+            break;
         }
+        parseResultCode(body.mid(p1 + 1, p2 - p1 - 1));
+
+        msg.object = body.mid(p2 + 1);   // full remainder, embedded '|' preserved
+        msg.kvs    = parseKVs(msg.object);
         break;
     }
 

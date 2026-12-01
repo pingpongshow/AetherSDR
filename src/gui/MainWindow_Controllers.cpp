@@ -2762,6 +2762,9 @@ void MainWindow::wireExternalControllers()
         applyTuneRequest(s, target, TuneIntent::IncrementalTune, "flexcontrol");
     });
 
+    // ── Fork: G2 — auto-reconnect progress readout (MainWindow_ForkControls.cpp) ──
+    wireForkReconnectProgress();
+
 #ifdef HAVE_SERIALPORT
     m_serialPort = new SerialPortController;  // no parent — moved to thread
     const TxCoordinator::Producer serialProducer = m_radioModel.registerTxProducer(m_serialPort);
@@ -2777,6 +2780,8 @@ void MainWindow::wireExternalControllers()
         m_radioModel.abortTxProducerInputs(serialProducer, TransmitModel::PttSource::Mox);
     });
     m_radioModel.connectSerialPttInput(m_serialPort);
+    // ── Fork: G2 — serial "CW Key" / "CW PTT" outputs (MainWindow_ForkControls.cpp) ──
+    wireForkSerialCwOutputs();
     connect(m_serialPort, &SerialPortController::connectionStateChanged,
             this, &MainWindow::handleSerialConnectionState);
     connect(m_serialPort, &SerialPortController::cwKeyChanged,
@@ -2810,6 +2815,11 @@ void MainWindow::wireExternalControllers()
         m_radioModel.setCwPaddleHeld(held || m_cwLeftPaddleActive || m_cwRightPaddleActive);
         if ((dit || dah) && !m_radioModel.transmitModel().admitsCwKeyEdge(true)) {
             qCWarning(lcCw) << "CW paddle press refused: TUNE is active (#5422) source=serial";
+            return;
+        }
+        // ── Fork: G2 — client-side paddle keyer (Ultimatic / Bug / Straight) ──
+        // No-op (returns false) in the default "Radio keyer" mode.
+        if (forkClientKeyerTakesPaddles(dit, dah)) {
             return;
         }
         if (m_iambicKeyer && m_iambicKeyer->isRunning()) {
@@ -2868,6 +2878,19 @@ void MainWindow::wireExternalControllers()
     // Register MIDI params — setters/getters stored on MainWindow for
     // main-thread dispatch. Param metadata still registered on the manager.
     registerMidiParams();
+
+    // ── Fork: G2 — MIDI port state → status bar (errors, hot-unplug, reconnect) ──
+    connect(m_midiControl, &MidiControlManager::portError, this, [this](const QString& err) {
+        m_forkMidiDeviceLost = true;
+        statusBar()->showMessage(QStringLiteral("MIDI: %1").arg(err), 8000);
+    });
+    connect(m_midiControl, &MidiControlManager::portOpened, this, [this](const QString& name) {
+        if (m_forkMidiDeviceLost) {
+            m_forkMidiDeviceLost = false;
+            statusBar()->showMessage(QStringLiteral("MIDI: connected to %1").arg(name), 4000);
+        }
+    });
+    // ── end Fork: G2 ──
 
     // MIDI paramActionTrace signal: dispatches setter on main thread (#502)
     // and carries timing metadata for CW/netCW diagnostics.

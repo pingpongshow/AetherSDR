@@ -96,6 +96,11 @@ public slots:
     // Included in the next rx_report sent to qso.freedv.org.
     void updateRxCallsign(const QString& callsign);
 
+    // Mode name sent in tx_report / rx_report. Default "RADEV1"; the codec2
+    // FreeDV modes report as freedv-gui does ("700D", "700E", "1600", "700C"
+    // — see digitalVoiceReporterModeName() in DigitalVoiceEngine.h).
+    void setReportMode(const QString& mode);
+
 private slots:
     void onWsConnected();
     void onWsDisconnected();
@@ -138,6 +143,7 @@ private:
     float   m_lastSnr{-99.0f};
     bool    m_radeSynced{false};
     QString m_rxCallsign;
+    QString m_reportMode{QStringLiteral("RADEV1")};
 
     std::atomic<bool> m_connected{false};
     bool    m_intentionalDisconnect{false};

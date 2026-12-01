@@ -62,6 +62,11 @@ ReceiveDispatch FlexBackend::requestPanDisplay(const QString& panId, const QStri
     case Field::WnbLevel: fields = QStringLiteral("wnb_level=%1").arg(std::get<int>(request.value)); break;
     case Field::LoopA: fields = QStringLiteral("loopa=%1").arg(std::get<bool>(request.value) ? 1 : 0); break;
     case Field::LoopB: fields = QStringLiteral("loopb=%1").arg(std::get<bool>(request.value) ? 1 : 0); break;
+    // Fork: N1MM+ spectrum forwarding (FlexLib Panadapter.LoggerDisplay*).
+    case Field::N1mmSpectrumEnabled: fields = QStringLiteral("n1mm_spectrum_enable=%1").arg(std::get<bool>(request.value) ? 1 : 0); break;
+    case Field::N1mmAddress: fields = QStringLiteral("n1mm_address=%1").arg(std::get<QString>(request.value)); break;
+    case Field::N1mmPort: fields = QStringLiteral("n1mm_port=%1").arg(std::get<int>(request.value)); break;
+    case Field::N1mmRadio: fields = QStringLiteral("n1mm_radio=%1").arg(std::get<int>(request.value)); break;
     case Field::NoiseFloorPosition: fields = QStringLiteral("pan_position=%1").arg(std::get<int>(request.value)); break;
     case Field::NoiseFloorEnabled: fields = QStringLiteral("pan_position_enable=%1").arg(std::get<bool>(request.value) ? 1 : 0); break;
     case Field::WaterfallRate: fields = QStringLiteral("line_duration=%1").arg(std::get<int>(request.value)); break;

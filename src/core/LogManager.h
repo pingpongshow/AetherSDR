@@ -59,6 +59,7 @@ Q_DECLARE_LOGGING_CATEGORY(lcHl2)
 // this file does. (Hl2TxDsp.cpp still keeps a file-static lcTxMod on the same
 // string; folding that one in is a separate change and is not made here.)
 Q_DECLARE_LOGGING_CATEGORY(lcHl2Tx)
+Q_DECLARE_LOGGING_CATEGORY(lcSettings)
 
 // Central registry for toggling per-module diagnostic logging at runtime.
 // The Support dialog (Help → Support) uses this to let users enable/disable

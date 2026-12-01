@@ -229,6 +229,7 @@ private:
     void updateAgcCombo();
     void updateOffsetDirButtons();
     void applyOffsetDir(const QString& dir);
+    void syncFmDeviation(int hz);
     static QString formatHz(int hz);
     static QString formatStepLabel(int hz);
 
@@ -319,6 +320,9 @@ private:
     QPushButton*    m_offsetUp{nullptr};
     QPushButton*    m_revBtn{nullptr};
     bool            m_xfcHeldByThisControl{false};
+    QComboBox*      m_fmDevCmb{nullptr};      // fm_deviation (Hz)
+    QPushButton*    m_toneBurstBtn{nullptr};  // fm_tone_burst (1750 Hz)
+    QPushButton*    m_dfmEmphBtn{nullptr};    // dfm_pre_de_emphasis (DFM only)
 
     // Containers for show/hide on mode change
     QWidget*     m_agcContainer{nullptr};

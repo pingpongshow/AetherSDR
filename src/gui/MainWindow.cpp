@@ -2123,6 +2123,12 @@ MainWindow::MainWindow(QWidget* parent)
     // (MainWindow_Controllers.cpp, #3351 Phase 2a).
     wireExternalControllers();
 
+    // ── Fork: G1 — digital-mode tools, digital voice, station tools
+    // (rotator, CW skimmer, logbook/contest). MainWindow_ForkTools.cpp. Runs
+    // after wireSpotSubsystem() (needs the fork WSJT-X UDP server + spot queue).
+    createForkControllers();
+    // ── end Fork: G1 ──
+
     // Client-DSP applet wiring (P/CW, PHNE, EQ, client DSP family, TX chain,
     // PUDU monitor, RX chain edit) → wireDspApplets()
     // (MainWindow_DspApplets.cpp, #3351 Phase 2d).
@@ -4536,6 +4542,11 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
     m_discovery.stopListening();
 
+    // ── Fork: G1 — close digital-mode tools (they unkey any TX they own),
+    // stop codec2 FreeDV, recordings and the CW skimmer while RadioModel, the
+    // audio engine and the pan stream are still alive. ──
+    shutdownForkControllers();
+
 #ifdef HAVE_RADE
     // Deactivate RADE before disconnecting so the mute-restore command
     // reaches the radio while the connection is still alive. Without this,
@@ -4545,6 +4556,9 @@ void MainWindow::closeEvent(QCloseEvent* event)
     if (m_radeSliceId >= 0)
         deactivateRADE();
 #endif
+
+    // ── Fork: G2 — restore per-slice-routing mutes while still connected ──
+    shutdownForkAudio();
 
     // Stop NR2 wisdom generation from starting another plan: the disconnect
     // below can rebuild NNR on the audio thread, which waits for the planner.
@@ -4813,6 +4827,11 @@ void MainWindow::pushCwPaddleState(const QString& source,
         return;
     }
 
+    // ── Fork: G2 — client-side paddle keyer (Ultimatic / Bug / Straight) ──
+    // No-op (returns false) in the default "Radio keyer" mode.
+    if (forkClientKeyerTakesPaddles(m_cwLeftPaddleActive, m_cwRightPaddleActive)) {
+        return;
+    }
     if (m_iambicKeyer && m_iambicKeyer->isRunning()) {
         m_iambicKeyer->setPaddleState(m_cwLeftPaddleActive, m_cwRightPaddleActive, m_cwPaddleInput);
     } else {
@@ -7117,7 +7136,12 @@ void MainWindow::onConnectionStateChanged(bool connected)
             }
         };
         QTimer::singleShot(2000, this, refreshXvtr);
-        connect(&m_radioModel, &RadioModel::infoChanged, this, refreshXvtr);
+        // ── Fork: G1 — this block runs on every connect; drop the previous
+        // session's connection so refreshXvtr does not run N times per update.
+        disconnect(m_forkXvtrRefreshConn);
+        m_forkXvtrRefreshConn =
+            connect(&m_radioModel, &RadioModel::infoChanged, this, refreshXvtr);
+        // ── end Fork: G1 ──
 
         // Apply saved display settings after panadapter is created
         m_displaySettingsPushed = false;
@@ -9118,6 +9142,9 @@ void MainWindow::setActiveSliceInternal(int sliceId, bool revealOffscreen)
 
     const int prevId = m_activeSliceId;
     m_activeSliceId = sliceId;
+    // ── Fork: tell fork tool windows (scanner, …) which slice is active ──
+    forkActiveSliceChanged(sliceId);
+    forkActiveSliceChanged(s);   // Fork: G1 — logbook + digital-mode tool windows
 
     // Keep the mini-pan centred on the active VFO (rebind to the new slice).
     refreshMiniPanFollow();

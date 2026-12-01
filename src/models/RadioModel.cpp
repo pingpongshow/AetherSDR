@@ -2126,6 +2126,8 @@ RadioModel::RadioModel(QObject* parent)
     , m_txCoordinator([this](const TxCoordinator::Operation& operation,
                             TxCoordinator::StopReason reason) { stopTxOperation(operation, reason); })
 {
+    // Fork: localCwKeyChanged is the fork's name for the same edge.
+    connect(this, &RadioModel::cwKeyDownChanged, this, &RadioModel::localCwKeyChanged);
     connect(this, &RadioModel::infoChanged, this, &RadioModel::reconcileAdministration);
     connect(this, &RadioModel::licenseFeaturesChanged, this, &RadioModel::reconcileAdministration);
     connect(this, &RadioModel::sliceRemoved, this, &RadioModel::reconcileAdministration);
@@ -2867,6 +2869,7 @@ RadioModel::RadioModel(QObject* parent)
         if (isConnected()) { return; }
         if (!m_intentionalDisconnect && !m_lastInfo.address.isNull()) {
             qCDebug(lcProtocol) << "RadioModel: auto-reconnecting to" << m_lastInfo.address.toString();
+            emit reconnectAttemptStarted(++m_reconnectAttempt, 0);   // fork: status readout
             // A retry is an attempt too (#4912). This path does NOT go through
             // connectToRadio() — it re-drives the connection/backend directly —
             // so the flag has to be set here as well or an armed reconnect
@@ -3917,6 +3920,11 @@ void RadioModel::applyInterlockStatus(const InterlockStatusDelta& d)
             const quint32 txOwner = *d.txClientHandle;
             m_txClientHandle = txOwner;
             m_txOwnedByUs = (txOwner == clientHandle() || txOwner == 0);
+        }
+        // Fork: expose the radio's tx_allowed to the TX lockout UI. Absent
+        // key reads as empty and leaves the last report in place.
+        if (!d.txAllowed.isEmpty()) {
+            m_transmitModel.applyTxAllowed(d.txAllowed != QStringLiteral("0"));
         }
         // Interlock timing fields into TransmitModel (#498)
         applyBackendTransmitDelta(d.timing);
@@ -6065,6 +6073,10 @@ bool RadioModel::dispatchCwInput(bool down, bool ptt, bool notifySidetone,
         if (notifySidetone && previous != down) {
             emit cwKeyDownChanged(down);
         }
+        // Fork: observational only; never feeds back into keying.
+        if (receiver && previous != down) {
+            emit localCwActivityChanged(down);
+        }
     }
     if (down && !accepted) {
         if (request) {
@@ -7304,6 +7316,7 @@ void RadioModel::onConnected()
     qCDebug(lcProtocol) << "RadioModel: connected (family=" << m_family << ")";
     m_connectAttemptActive = false;  // the attempt landed (#4912)
     m_reconnectTimer.stop();
+    m_reconnectAttempt = 0;
     // Tell the backend a session is up, on the edge EVERY transport reaches.
     // A Flex LAN session runs through the RadioConnection the backend owns, but
     // connectViaWan() drives a WanConnection it never sees and skips
@@ -8703,7 +8716,10 @@ void RadioModel::onDisconnected()
 
 
     m_txRequested = false;
-    m_cwKeyActive = false;
+    if (m_cwKeyActive) {
+        m_cwKeyActive = false;
+        emit localCwActivityChanged(false);   // fork: observational only
+    }
     m_cwPaddleHeld = false;   // a paddle held across a disconnect must not keep TUNE refused (#5422)
     m_remoteCwKeyDown = false;
     m_cwMessageOpen = false;
@@ -8950,7 +8966,12 @@ void RadioModel::onDisconnected()
         m_wanConn = nullptr;
     } else if (!m_intentionalDisconnect && !m_radioWakeActive && !m_lastInfo.address.isNull()) {
         qCDebug(lcProtocol) << "RadioModel: unexpected disconnect — reconnecting in 3s";
+        if (!m_reconnectTimer.isActive()) {
+            // Fork: a live session dropped, so the attempt count starts over.
+            m_reconnectAttempt = 0;
+        }
         m_reconnectTimer.start();
+        emit reconnectScheduled(m_reconnectAttempt + 1, 0, m_reconnectTimer.interval());
     }
 
     // Release memory-slot ownership only when the session is really over. While
@@ -9001,6 +9022,7 @@ void RadioModel::onConnectionError(const QString& msg)
             && !m_reconnectTimer.isActive()) {
         qCDebug(lcProtocol) << "RadioModel: connection error — reconnecting in 5s";
         m_reconnectTimer.start();
+        emit reconnectScheduled(m_reconnectAttempt + 1, 0, m_reconnectTimer.interval());
     }
 }
 
@@ -11168,6 +11190,12 @@ PanadapterModel* RadioModel::ensureOwnedPanadapter(const QString& panId,
     if (!reclaimed) {
         connect(pan, &PanadapterModel::waterfallIdChanged,
                 this, &RadioModel::updateStreamFilters);
+        // Fork: the pan's own typed setters (loops, N1MM+ spectrum forwarding)
+        // take the same fenced route as every other pan display request.
+        connect(pan, &PanadapterModel::displayRequested, this,
+                [this, guarded](const PanDisplayRequest& request) {
+            if (guarded) { requestPanDisplay(guarded, request); }
+        });
     }
     updateStreamFilters();
 

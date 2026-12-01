@@ -89,3 +89,10 @@ third_party/macos-deps/
 
 # macOS Finder metadata
 .DS_Store
+
+# Fork: local build/packaging output and editor clutter
+dist-macos/
+deploy/
+deploy-*/
+*.log
+*.bak

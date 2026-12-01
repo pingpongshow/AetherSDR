@@ -22,6 +22,8 @@
 #include <QComboBox>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QMenu>
+#include <QMessageBox>
 #include <QSignalBlocker>
 #include <cmath>
 #include <utility>
@@ -348,7 +350,8 @@ void TxApplet::buildUI()
         m_apdBtn->setCheckable(true);
         m_apdBtn->setFixedHeight(22);
         m_apdBtn->setAccessibleName("APD pre-distortion");
-        m_apdBtn->setAccessibleDescription("Toggle adaptive pre-distortion");
+        m_apdBtn->setAccessibleDescription("Toggle adaptive pre-distortion; right-click to reset");
+        m_apdBtn->setContextMenuPolicy(Qt::CustomContextMenu);
         m_apdBtn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         AetherSDR::ThemeManager::instance().applyStyleSheet(m_apdBtn, "QPushButton { background: {{color.background.2}}; border: 1px solid {{color.background.2}}; "
             "border-radius: 3px; color: {{color.text.primary}}; font-size: 10px; font-weight: bold; }"
@@ -582,6 +585,25 @@ void TxApplet::configureTxActions()
         const TxController::Input input = controller->capture(TxController::Activity::Atu);
         return [this, input] { requestAtu(input); };
     });
+
+    // APD right-click → Reset APD equalizers (FlexLib APD.EqualizerReset → "apd reset")
+    connect(m_apdBtn, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        if (!m_model) {
+            return;
+        }
+        QMenu menu(this);
+        QAction* resetAct = menu.addAction("Reset APD\u2026");
+        if (menu.exec(m_apdBtn->mapToGlobal(pos)) != resetAct) {
+            return;
+        }
+        const auto answer = QMessageBox::question(this, "Reset APD",
+            "Clear all stored APD pre-distortion equalizers on the radio?\n\n"
+            "APD will recalibrate the next time you transmit.",
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer == QMessageBox::Yes && m_model) {
+            m_model->resetApdEqualizer();
+        }
+    });
 }
 
 void TxApplet::setTransmitModel(TransmitModel* model)
@@ -644,6 +666,9 @@ void TxApplet::setTransmitModel(TransmitModel* model)
     // ATU state changes → indicators
     connect(m_model, &TransmitModel::atuStateChanged, this, &TxApplet::syncAtuState);
 
+    // Radio-imposed RF power lockout (tx_rf_power_changes_allowed=0)
+    connect(m_model, &TransmitModel::txPermissionsChanged, this, &TxApplet::syncPermissions);
+
     // APD button + indicators
     connect(m_apdBtn, &QPushButton::toggled, this, [this](bool on) {
         if (!m_updatingFromModel && m_model)
@@ -694,6 +719,7 @@ void TxApplet::setTransmitModel(TransmitModel* model)
     syncFromModel();
     syncAtuState();
     updateAtuAvailability();
+    syncPermissions();
 }
 
 void TxApplet::updateAtuAvailability()
@@ -732,6 +758,22 @@ void TxApplet::updateAtuAvailability()
         : reason.isEmpty() ? tr("Toggle ATU memory recall") : reason;
     m_memBtn->setToolTip(memTip);
     m_memBtn->setAccessibleDescription(memTip);
+}
+
+void TxApplet::syncPermissions()
+{
+    if (!m_model) {
+        return;
+    }
+    const bool powerAllowed = m_model->txRfPowerChangesAllowed();
+    const QString tip = powerAllowed
+        ? QString()
+        : QStringLiteral("Disabled \u2014 the radio does not currently allow RF power changes "
+                         "(tx_rf_power_changes_allowed=0)");
+    m_rfPowerSlider->setEnabled(powerAllowed);
+    m_tunePowerSlider->setEnabled(powerAllowed);
+    m_rfPowerSlider->setToolTip(tip);
+    m_tunePowerSlider->setToolTip(tip);
 }
 
 void TxApplet::setTunerModel(TunerModel* tuner)

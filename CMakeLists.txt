@@ -2041,6 +2041,273 @@ if(ENABLE_DFNR AND AETHER_EMBED_DFNR_MODEL)
     endif()
 endif()
 
+# ── Fork additions ── (sources) ──────────────────────────────────────────────
+# Everything the private fork adds on top of upstream v26.12.1 is listed in
+# this block and in the matching "Fork additions (target settings)" block
+# further down, so it can be pruned in one place. Upstream's own lists above
+# are untouched. Files upstream now ships itself (ProfileTransfer, RttyDecoder,
+# ProfileImportExportDialog, WsjtxClient) are NOT repeated here.
+
+# Native JT65/WSPR codecs are WSJT-X Fortran. Fortran is optional: MSVC has no
+# ABI-compatible free Fortran compiler (MinGW gfortran can't link with it), so
+# those builds use C stubs and the two modes report "unavailable".
+option(ENABLE_WSJT_NATIVE "Build native JT65/WSPR codecs (requires Fortran)" ON)
+set(WSJT_NATIVE_FOUND FALSE)
+if(ENABLE_WSJT_NATIVE AND NOT MSVC)
+    include(CheckLanguage)
+    check_language(Fortran)
+    if(CMAKE_Fortran_COMPILER)
+        enable_language(Fortran)
+        set(WSJT_NATIVE_FOUND TRUE)
+    endif()
+endif()
+if(NOT WSJT_NATIVE_FOUND)
+    message(STATUS "Native JT65/WSPR codecs disabled (no compatible Fortran compiler)")
+endif()
+
+# codec2 (LGPL-2.1, optional) — classic FreeDV voice modes 700D/700E/1600/700C
+# Linux: apt install libcodec2-dev    macOS: brew install codec2
+option(ENABLE_CODEC2 "Build with codec2 FreeDV 700D/700E/1600 digital voice modes" ON)
+set(CODEC2_FOUND FALSE)
+if(ENABLE_CODEC2)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(CODEC2 QUIET codec2)
+    endif()
+    if(NOT CODEC2_FOUND)
+        find_path(CODEC2_INC freedv_api.h PATH_SUFFIXES codec2)
+        find_library(CODEC2_LIB codec2)
+        if(CODEC2_INC AND CODEC2_LIB)
+            set(CODEC2_FOUND TRUE)
+            set(CODEC2_INCLUDE_DIRS ${CODEC2_INC})
+            set(CODEC2_LIBRARIES ${CODEC2_LIB})
+        endif()
+    endif()
+endif()
+if(CODEC2_FOUND)
+    message(STATUS "codec2 found — FreeDV 700D/700E/1600 digital voice enabled")
+else()
+    message(STATUS "codec2 not found — FreeDV 700D/700E/1600 digital voice disabled")
+endif()
+
+# Qt6::Sql backs the fork's logbook (src/models/Logbook.cpp). Upstream's
+# settings store deliberately uses the vendored SQLite amalgamation instead;
+# this component goes away again if the fork logbook does.
+find_package(Qt6 6.12 REQUIRED COMPONENTS Sql)
+
+if(MSVC)
+    set(AETHER_FORK_VENDOR_WARN_FLAG "/w")
+else()
+    set(AETHER_FORK_VENDOR_WARN_FLAG "-w")
+endif()
+
+# Vendored ft8_lib (MIT) — the fork's in-app FT8/FT4 codec. Upstream's AetherFT8
+# builds its own copy for the radio under tools/ft8-agent, outside this build,
+# so there is no second host copy.
+set(FT8_LIB_SOURCES
+    third_party/ft8_lib/common/monitor.c
+    third_party/ft8_lib/ft8/constants.c
+    third_party/ft8_lib/ft8/crc.c
+    third_party/ft8_lib/ft8/decode.c
+    third_party/ft8_lib/ft8/encode.c
+    third_party/ft8_lib/ft8/ldpc.c
+    third_party/ft8_lib/ft8/message.c
+    third_party/ft8_lib/ft8/text.c
+)
+# ft8_lib's monitor uses KISS FFT. RADE_SOURCES already puts the same
+# kiss_fft/kiss_fftr functions into aethercore, so ft8_lib's copy is compiled
+# only when RADE is off, to avoid duplicate symbols.
+if(NOT RADE_FOUND)
+    list(APPEND FT8_LIB_SOURCES
+        third_party/ft8_lib/fft/kiss_fft.c
+        third_party/ft8_lib/fft/kiss_fftr.c
+    )
+endif()
+set_source_files_properties(${FT8_LIB_SOURCES} PROPERTIES
+    COMPILE_FLAGS "${AETHER_FORK_VENDOR_WARN_FLAG}")
+
+set(WSJT_NATIVE_JT65_SOURCES
+    third_party/wsjt_native/jt65/packjt.f90
+    third_party/wsjt_native/jt65/graycode65.f90
+    third_party/wsjt_native/jt65/interleave63.f90
+    third_party/wsjt_native/jt65/gen65.f90
+    third_party/wsjt_native/jt65/chkmsg.f90
+    third_party/wsjt_native/jt65/fmtmsg.f90
+    third_party/wsjt_native/jt65/move.f90
+    third_party/wsjt_native/jt65/aethersdr_jt65_bridge.f90
+    third_party/wsjt_native/jt65/aethersdr_jt65_decode_bridge.f90
+    third_party/wsjt_native/jt65/igray.c
+    third_party/wsjt_native/jt65/wrapkarn.c
+    third_party/wsjt_native/jt65/decode_rs.c
+    third_party/wsjt_native/jt65/encode_rs.c
+    third_party/wsjt_native/jt65/init_rs.c
+)
+set_source_files_properties(
+    third_party/wsjt_native/jt65/wrapkarn.c
+    third_party/wsjt_native/jt65/decode_rs.c
+    third_party/wsjt_native/jt65/encode_rs.c
+    third_party/wsjt_native/jt65/init_rs.c
+    PROPERTIES COMPILE_DEFINITIONS "BIGSYM=1")
+set_source_files_properties(${WSJT_NATIVE_JT65_SOURCES} PROPERTIES COMPILE_FLAGS "-w")
+
+set(WSJT_NATIVE_WSPR_SOURCES
+    third_party/wsjt_native/wspr/wspr_old_subs.f90
+    third_party/wsjt_native/wspr/inter_wspr.f90
+    third_party/wsjt_native/wspr/genwspr.f90
+    third_party/wsjt_native/wspr/aethersdr_wspr_bridge.f90
+    third_party/wsjt_native/wspr/aethersdr_wspr_decode_bridge.f90
+    third_party/wsjt_native/wspr/nhash.c
+)
+set_source_files_properties(${WSJT_NATIVE_WSPR_SOURCES} PROPERTIES COMPILE_FLAGS "-w")
+
+if(WSJT_NATIVE_FOUND)
+    set(WSJT_NATIVE_SOURCES ${WSJT_NATIVE_JT65_SOURCES} ${WSJT_NATIVE_WSPR_SOURCES})
+else()
+    set(WSJT_NATIVE_SOURCES third_party/wsjt_native/stubs/wsjt_native_stubs.c)
+endif()
+
+set(SSDV_SOURCES
+    third_party/ssdv/ssdv.c
+    third_party/ssdv/rs8.c
+)
+set_source_files_properties(${SSDV_SOURCES} PROPERTIES
+    COMPILE_FLAGS "${AETHER_FORK_VENDOR_WARN_FLAG}")
+
+# Engine sources (src/core, no QtWidgets) → libaethercore.
+set(AETHER_FORK_CORE_SOURCES
+    src/core/DigitalModeReporting.cpp
+    src/core/CatKenwoodProtocol.cpp
+    src/core/CatKenwoodRadioAdapter.cpp
+    src/core/CatKenwoodServer.cpp
+    src/core/CatKenwoodPty.cpp
+    src/core/WsjtxMessage.cpp
+    src/core/WsjtxUdpServer.cpp
+    src/core/Scanner.cpp
+    src/core/GeoUtils.cpp
+    src/core/RotatorClient.cpp
+    src/core/RotatorBackends.cpp
+    src/core/RotatorSettings.cpp
+    src/core/CwKeyerLogic.cpp
+    src/core/CwSkimmer.cpp
+    src/core/ContestEngine.cpp
+    src/core/LogUploaders.cpp
+    src/core/SpectrumRecordingFormat.cpp
+    src/core/SpectrumRecorder.cpp
+    src/core/SpectrumPlayer.cpp
+    src/core/IqRecorder.cpp
+    src/core/IqSpectrumConverter.cpp
+    src/core/HfFaxDecoder.cpp
+    src/core/PskVaricode.cpp
+    src/core/PskDecoder.cpp
+    src/core/PskModulator.cpp
+    src/core/RttyModulator.cpp
+    src/core/RttyGoertzelDecoder.cpp
+    src/core/WwvTimecodeDecoder.cpp
+    src/core/Ale2gDecoder.cpp
+    src/core/Ale2gWord.cpp
+    src/core/Ale2gModem.cpp
+    src/core/Ale2gFrame.cpp
+    src/core/Ale2gController.cpp
+    src/core/SsdvAfskDecoder.cpp
+    src/core/SsdvAfskModulator.cpp
+    src/core/SstvDecoder.cpp
+    src/core/SstvModulator.cpp
+    src/core/Jt65Codec.cpp
+    src/core/WsprCodec.cpp
+    src/core/WeakSignalNativeDecoder.cpp
+    src/core/WeakSignalTxCodec.cpp
+    src/core/SsdvCodec.cpp
+    src/core/SliceAudioRouting.cpp
+    src/core/SliceAudioOutputs.cpp
+    src/core/DigitalVoiceEngine.h   # header-only QObject: listed so AUTOMOC sees it
+    src/core/FreeDvEngine.cpp
+    src/core/FreeDvReporterProtocol.cpp
+    # DAX bridge, device-mapped backend (third-party virtual cables; the only
+    # option on Windows).
+    src/core/DeviceMappedDax.cpp
+    src/core/DaxDevicePipeline.cpp
+)
+# The fork compiles VirtualAudioBridge on every platform (it fronts the native
+# backend or the device-mapped one). Upstream lists it for macOS only, above.
+if(NOT APPLE)
+    list(APPEND AETHER_FORK_CORE_SOURCES src/core/VirtualAudioBridge.cpp)
+else()
+    # Installs the bundled CoreAudio HAL DAX driver on first DAX use.
+    list(APPEND AETHER_FORK_CORE_SOURCES src/core/MacDaxDriver.cpp)
+endif()
+
+set(AETHER_FORK_MODEL_SOURCES
+    src/models/Logbook.cpp
+)
+
+# Desktop sources → the AetherSDR executable.
+set(AETHER_FORK_GUI_SOURCES
+    src/gui/mainwindow/AudioRoutingController.cpp
+    src/gui/mainwindow/DaxController.cpp
+    src/gui/mainwindow/DigitalModesController.cpp
+    src/gui/mainwindow/DigitalVoiceController.cpp
+    src/gui/mainwindow/StationToolsController.cpp
+    src/gui/MainWindow_ForkAudio.cpp
+    src/gui/MainWindow_ForkControls.cpp
+    src/gui/MainWindow_ForkTools.cpp
+    src/gui/ModemTxSession.cpp
+    src/gui/N1mmSpectrumDialog.cpp
+    src/gui/HfFaxDialog.cpp
+    src/gui/PskDialog.cpp
+    src/gui/RttyDialog.cpp
+    src/gui/SstvDialog.cpp
+    src/gui/WeakSignalDialog.cpp
+    src/gui/WwvDialog.cpp
+    src/gui/Ale2gDialog.cpp
+    src/gui/WeakSignalMapDialog.cpp
+    src/gui/CommandPalette.cpp
+    src/gui/DigitalVoiceDialog.cpp
+    src/gui/AudioRoutingDialog.cpp
+    src/gui/RotatorWidget.cpp
+    src/gui/ScannerPanel.cpp
+    src/gui/WsjtxPanel.cpp
+    src/gui/DaxDeviceMappingDialog.cpp
+    src/gui/CwSkimmerPanel.cpp
+    src/gui/LogbookDialog.cpp
+    src/gui/RecordingPanel.cpp
+    src/gui/SpectrumPlaybackAttach.cpp
+)
+
+# Developer-only GUI automation server + TX interlock (never for releases).
+option(AETHER_GUI_TEST "Build GUI test automation server with transmit interlock" OFF)
+if(AETHER_GUI_TEST)
+    list(APPEND AETHER_FORK_GUI_SOURCES
+        src/testing/GuiTestServer.cpp src/testing/GuiTestServer.h src/testing/TxSafety.h)
+    message(WARNING "AETHER_GUI_TEST=ON: GUI automation server compiled in, radio TX is blocked")
+endif()
+
+# A fork file another porting step removed drops out here instead of failing
+# the configure step; the status line says which.
+foreach(_aether_fork_list AETHER_FORK_CORE_SOURCES AETHER_FORK_MODEL_SOURCES AETHER_FORK_GUI_SOURCES)
+    set(_aether_fork_present)
+    foreach(_aether_fork_source IN LISTS ${_aether_fork_list})
+        if(EXISTS "${CMAKE_SOURCE_DIR}/${_aether_fork_source}")
+            list(APPEND _aether_fork_present "${_aether_fork_source}")
+        else()
+            message(STATUS "Fork additions: ${_aether_fork_source} is not in the tree; skipped")
+        endif()
+    endforeach()
+    set(${_aether_fork_list} ${_aether_fork_present})
+endforeach()
+unset(_aether_fork_list)
+unset(_aether_fork_present)
+unset(_aether_fork_source)
+
+list(APPEND CORE_SOURCES
+    ${AETHER_FORK_CORE_SOURCES}
+    ${FT8_LIB_SOURCES}
+    ${WSJT_NATIVE_SOURCES}
+    ${SSDV_SOURCES}
+)
+list(APPEND MODEL_SOURCES ${AETHER_FORK_MODEL_SOURCES})
+list(APPEND GUI_SOURCES ${AETHER_FORK_GUI_SOURCES})
+# ── End fork additions (sources) ─────────────────────────────────────────────
+
 qt_add_resources(RESOURCES resources/resources.qrc resources/radar.qrc)
 
 # WDSP 2.00 is an engine-only dependency for raw-IQ radio backends. Its C API,
@@ -3965,6 +4232,80 @@ if(APPLE)
     aether_sign_macos_development_bundle(AetherSDR ${_aether_development_nested_code})
     unset(_aether_development_nested_code)
 endif()
+
+# ── Fork additions ── (target settings) ──────────────────────────────────────
+# Pairs with "Fork additions (sources)" above.
+
+# Vendored codec headers are included by engine sources only.
+target_include_directories(aethercore PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/ssdv
+    ${CMAKE_SOURCE_DIR}/third_party/ft8_lib
+    ${CMAKE_SOURCE_DIR}/third_party/wsjt_native/jt65
+    ${CMAKE_SOURCE_DIR}/third_party/wsjt_native/wspr
+)
+
+# models/Logbook. PUBLIC: gui/LogbookDialog and the logbook tests use the
+# QtSql types the model exposes.
+target_link_libraries(aethercore PUBLIC Qt6::Sql)
+
+# PUBLIC throughout: the gui layer (VfoWidget, MainWindow, the mainwindow
+# controllers) reads these defines as well as the engine.
+if(CODEC2_FOUND)
+    target_compile_definitions(aethercore PUBLIC HAVE_CODEC2)
+    target_include_directories(aethercore PUBLIC ${CODEC2_INCLUDE_DIRS})
+    if(CODEC2_LIBRARY_DIRS)
+        target_link_directories(aethercore PUBLIC ${CODEC2_LIBRARY_DIRS})
+    endif()
+    target_link_libraries(aethercore PRIVATE ${CODEC2_LIBRARIES})
+endif()
+if(RADE_FOUND OR CODEC2_FOUND)
+    target_compile_definitions(aethercore PUBLIC HAVE_DIGITAL_VOICE)
+endif()
+
+# The fork's DAX bridge exists on every platform (native backend, or the
+# device-mapped one over third-party virtual cables).
+target_compile_definitions(aethercore PUBLIC HAVE_DAX_BRIDGE)
+
+if(AETHER_GUI_TEST)
+    # PUBLIC: the TX interlock (testing/TxSafety.h) is compiled into the engine's
+    # transmit paths as well as main.cpp.
+    target_compile_definitions(aethercore PUBLIC AETHER_GUI_TEST)
+endif()
+
+if(APPLE)
+    # Built-in DAX virtual audio driver (SmartSDR-style): build the CoreAudio
+    # HAL plug-in as a separate project (libASPL's FetchContent conflicts with
+    # the main build) and embed it in the app bundle's Resources.
+    # core/MacDaxDriver installs it into /Library/Audio/Plug-Ins/HAL on first
+    # DAX use. Upstream's release packaging installs the same driver from its
+    # .pkg instead (packaging/macos, macos-dmg.yml) and does not use this.
+    option(AETHER_BUNDLE_DAX_DRIVER "Embed the DAX HAL audio driver in AetherSDR.app" ON)
+    if(AETHER_BUNDLE_DAX_DRIVER)
+        include(ExternalProject)
+        set(DAX_HAL_BUILD_DIR "${CMAKE_BINARY_DIR}/dax-hal-plugin")
+        ExternalProject_Add(dax_hal_plugin
+            SOURCE_DIR "${CMAKE_SOURCE_DIR}/hal-plugin"
+            BINARY_DIR "${DAX_HAL_BUILD_DIR}"
+            # libASPL's CMake declares _deps/libaspl-build as an output twice,
+            # which Ninja rejects; Makefiles accept it.
+            CMAKE_GENERATOR "Unix Makefiles"
+            CMAKE_ARGS -DCMAKE_BUILD_TYPE=RelWithDebInfo
+                       -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
+                       -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
+            INSTALL_COMMAND ""
+            BUILD_ALWAYS TRUE
+        )
+        add_dependencies(AetherSDR dax_hal_plugin)
+        add_custom_command(TARGET AetherSDR POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E remove_directory
+                    "$<TARGET_BUNDLE_DIR:AetherSDR>/Contents/Resources/AetherSDRDAX.driver"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    "${DAX_HAL_BUILD_DIR}/AetherSDRDAX.driver"
+                    "$<TARGET_BUNDLE_DIR:AetherSDR>/Contents/Resources/AetherSDRDAX.driver"
+            COMMENT "Embedding DAX HAL audio driver in app bundle Resources")
+    endif()
+endif()
+# ── End fork additions (target settings) ─────────────────────────────────────
 
 # ── Unit test harnesses ──────────────────────────────────────────────────────
 # MOVED: every test target is now declared in tests/tests.cmake, which cut this

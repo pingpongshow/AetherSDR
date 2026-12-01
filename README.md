@@ -355,6 +355,18 @@ See [docs/VERIFYING-RELEASES.md](docs/VERIFYING-RELEASES.md) for full instructio
 
 ---
 
+## Fork additions
+
+This tree is a private fork: upstream AetherSDR plus the fork's own features
+(Kenwood/Flex CAT ports, WSJT-X UDP link, logbook with uploads and contest
+aids, scanner, spectrum and IQ recording, CW keyer modes and skimmer, rotator
+control, device-mapped DAX, per-slice audio routing, and built-in HF-Fax, PSK,
+RTTY, SSTV, SSDV, ALE 2G, WWV and FT8/FT4/JT65/WSPR modes). They are listed
+under "Fork additions" in [CHANGELOG.md](CHANGELOG.md) and are not part of
+upstream releases. Optional build dependencies they add: `codec2` (classic
+FreeDV modes) and a Fortran compiler (native JT65/WSPR codecs); both are
+detected at configure time and the features are disabled without them.
+
 ## License
 
 AetherSDR is free and open-source software licensed under the [GNU General Public License v3](LICENSE).

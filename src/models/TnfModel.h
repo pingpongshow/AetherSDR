@@ -53,6 +53,7 @@ public:
 signals:
     void tnfChanged(int id);
     void tnfRemoved(int id);
+    void tnfsCleared();
     void globalEnabledChanged(bool on);
 
     // Typed intents, routed by RadioModel to IRadioBackend (FlexBackend builds the

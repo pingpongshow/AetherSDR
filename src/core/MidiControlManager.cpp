@@ -8,6 +8,7 @@
 #include <RtMidi.h>
 #include <QDateTime>
 #include <QDebug>
+#include <algorithm>
 #include <cmath>
 
 namespace AetherSDR {
@@ -77,10 +78,29 @@ MidiControlManager::MidiControlManager(QObject* parent)
 {
     m_hotplugTimer->setInterval(5000);
     connect(m_hotplugTimer, &QTimer::timeout, this, [this] {
-        // Hotplug: if disconnected and we have a saved port name, try to reconnect
-        if (m_midiIn && m_midiIn->isPortOpen()) return;
-        if (m_portName.isEmpty()) return;
-        openPortByName(m_portName);
+        if (m_portName.isEmpty()) {
+            return;
+        }
+        if (m_midiIn && m_midiIn->isPortOpen()) {
+            // Hot-unplug: most RtMidi backends keep the port "open" after
+            // the device disappears, so check the port list instead.
+            const QStringList ports = availablePorts();
+            const bool present = std::any_of(ports.cbegin(), ports.cend(),
+                [this](const QString& p) { return p.contains(m_portName, Qt::CaseInsensitive); });
+            if (present) {
+                return;
+            }
+            qCWarning(lcDevices) << "MidiControlManager: device disappeared:" << m_portName;
+            try {
+                m_midiIn->closePort();
+            } catch (...) {}
+            m_midiIn.reset();
+            // Keep m_portName and the timer running so we reconnect on replug.
+            emit portError(QStringLiteral("MIDI device \"%1\" disconnected").arg(m_portName));
+            return;
+        }
+        // Hotplug: disconnected but we have a saved port name — try to reconnect
+        openPortByName(m_portName, /*quiet=*/true);
     });
 
     // Coalesce relative knob events every 20ms. Some generic relative controls
@@ -119,6 +139,7 @@ bool MidiControlManager::openPort(int portIndex)
         if (static_cast<unsigned>(portIndex) >= m_midiIn->getPortCount()) {
             qCWarning(lcDevices) << "MidiControlManager: port index" << portIndex << "out of range";
             m_midiIn.reset();
+            emit portError(QStringLiteral("MIDI port no longer available"));
             return false;
         }
         m_portName = QString::fromStdString(m_midiIn->getPortName(portIndex));
@@ -137,18 +158,23 @@ bool MidiControlManager::openPort(int portIndex)
     }
 }
 
-bool MidiControlManager::openPortByName(const QString& portName)
+bool MidiControlManager::openPortByName(const QString& portName, bool quiet)
 {
     try {
         RtMidiIn probe;
         unsigned int n = probe.getPortCount();
         for (unsigned int i = 0; i < n; ++i) {
-            if (QString::fromStdString(probe.getPortName(i)).contains(portName, Qt::CaseInsensitive))
+            if (QString::fromStdString(probe.getPortName(i)).contains(portName, Qt::CaseInsensitive)) {
                 return openPort(static_cast<int>(i));
+            }
         }
     } catch (const RtMidiError& e) {
         qCWarning(lcDevices) << "MidiControlManager: error finding port:" << e.what();
         emit portError(QString::fromStdString(e.getMessage()));
+        return false;
+    }
+    if (!quiet) {
+        emit portError(QStringLiteral("MIDI device \"%1\" not found").arg(portName));
     }
     return false;
 }
@@ -157,13 +183,17 @@ void MidiControlManager::closePort()
 {
     if (m_discardTxInputs) { m_discardTxInputs(); }
     m_hotplugTimer->stop();
-    if (m_midiIn) {
-        try {
-            if (m_midiIn->isPortOpen())
-                m_midiIn->closePort();
-        } catch (...) {}
-        m_midiIn.reset();
+    // Only report a close when a port was actually open — openPort() calls
+    // closePort() first, and hotplug retries must not spam portClosed.
+    if (!m_midiIn) {
+        return;
     }
+    try {
+        if (m_midiIn->isPortOpen()) {
+            m_midiIn->closePort();
+        }
+    } catch (...) {}
+    m_midiIn.reset();
     emit portClosed();
 }
 

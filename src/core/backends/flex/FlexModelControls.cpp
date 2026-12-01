@@ -63,6 +63,10 @@ ReceiveDispatch FlexBackend::requestSliceControl(int sliceId, const SliceControl
         key = QStringLiteral("esc"); value = std::get<bool>(request.value) ? QStringLiteral("on") : QStringLiteral("off"); break;
     case Field::EscGain:
         key = QStringLiteral("esc_gain"); value = QString::number(std::get<double>(request.value), 'f', 6); break;
+    case Field::FmToneBurst:   // FlexLib Slice.FMTX1750 (fork, fw 4.1.5)
+        key = QStringLiteral("fm_tone_burst"); value = QString::number(int(std::get<bool>(request.value))); break;
+    case Field::DfmPreDeEmphasis:   // FlexLib Slice.DFMPreDeEmphasis (fork)
+        key = QStringLiteral("dfm_pre_de_emphasis"); value = QString::number(int(std::get<bool>(request.value))); break;
     case Field::EscPhase:
         key = QStringLiteral("esc_phase_shift"); value = QString::number(std::get<double>(request.value), 'f', 6); break;
     case Field::Rit: case Field::Xit: {
@@ -136,6 +140,10 @@ ReceiveDispatch FlexBackend::requestTransmitControl(const TransmitControlRequest
         command = QStringLiteral("transmit set mon_gain_cw=") + QString::number(std::get<int>(request.value)); break;
     case Field::CwMonitorPan:
         command = QStringLiteral("transmit set mon_pan_cw=") + QString::number(std::get<int>(request.value)); break;
+    case Field::SbMonitorPan:   // FlexLib Radio.TXSBMonitorPan (fork, fw 4.1.5)
+        command = QStringLiteral("transmit set mon_pan_sb=") + QString::number(std::get<int>(request.value)); break;
+    case Field::TxInhibit:      // FlexLib Radio.TXInhibit (fork, fw 4.1.5)
+        command = QStringLiteral("transmit set inhibit=") + QString::number(int(std::get<bool>(request.value))); break;
     case Field::ApdEnabled:
         command = QStringLiteral("apd enable=") + QString::number(int(std::get<bool>(request.value))); break;
     case Field::AtuMemories:

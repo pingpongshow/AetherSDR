@@ -124,6 +124,12 @@ void PropForecastClient::fetch()
 
 void PropForecastClient::fetchDetail()
 {
+    // A second call while replies are outstanding used to reset the pending
+    // counter and the detail struct, so the dashboard could receive a
+    // partially filled result. Let the in-flight fetch finish instead.
+    if (m_detailPending > 0) {
+        return;
+    }
     m_detail = PropForecastDetail{};
     m_detailPending = 4;  // forecast + indices + band conditions + xray
 

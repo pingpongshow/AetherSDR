@@ -115,6 +115,8 @@ public:
     QString txAntenna()   const { return m_txAntenna; }
     QStringList rxAntennaList() const { return m_rxAntennaList; }
     QStringList txAntennaList() const { return m_txAntennaList; }
+    // Fork name for the same radio-reported tx_ant_list (kept for fork callers).
+    QStringList txAntList() const { return m_txAntennaList; }
     bool    isLocked()    const { return m_locked; }
     bool    qskOn()       const { return m_qsk; }
     // WHETHER a blanker is running, for the many callers that only ask that:
@@ -278,6 +280,8 @@ public:
     double  fmRepeaterOffsetFreq()const { return m_fmRepeaterOffsetFreq; }
     double  txOffsetFreq()        const { return m_txOffsetFreq; }
     int     fmDeviation()         const { return m_fmDeviation; }
+    bool    fmToneBurst()         const { return m_fmToneBurst; }       // fork: 1750 Hz burst
+    bool    dfmPreDeEmphasis()    const { return m_dfmPreDeEmphasis; }  // fork: DFM only
 
     // Setters (emit signals AND send radio commands)
     void setFrequency(double mhz);           // slice tune autopan=0 — no recenter
@@ -423,6 +427,8 @@ public:
     // One copy, because three hand-rolled ones is how this drifted (#5102).
     static double txOffsetForDirection(const QString& dir, double magnitudeMhz);
     void setFmDeviation(int hz);
+    void setFmToneBurst(bool on);
+    void setDfmPreDeEmphasis(bool on);
 
     // Apply a normalized, typed slice delta from the backend
     // (IRadioBackend::sliceChanged). Vendor-neutral fields only — the Flex wire
@@ -587,6 +593,8 @@ signals:
     void fmRepeaterOffsetFreqChanged(double mhz);
     void txOffsetFreqChanged(double mhz);
     void fmDeviationChanged(int hz);
+    void fmToneBurstChanged(bool on);
+    void dfmPreDeEmphasisChanged(bool on);
     void fmToneModeCommandIssued(const QString& mode);
     void fmToneValueCommandIssued(double hz);
     void fmToneRxValueCommandIssued(double hz);
@@ -827,6 +835,8 @@ private:
     double  m_fmRepeaterOffsetFreq{0.0};
     double  m_txOffsetFreq{0.0};
     int     m_fmDeviation{5000};
+    bool    m_fmToneBurst{false};
+    bool    m_dfmPreDeEmphasis{false};
 
     // Record/playback
     bool    m_recordOn{false};

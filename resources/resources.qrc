@@ -93,4 +93,12 @@
         <file alias="Inter-Regular.ttf">../third_party/inter/Inter-Regular.ttf</file>
         <file alias="Inter-Bold.ttf">../third_party/inter/Inter-Bold.ttf</file>
     </qresource>
+    <!-- Fork additions: coastline outline for the weak-signal map and the
+         2G ALE station catalog. -->
+    <qresource prefix="/maps">
+        <file alias="ne_110m_land.geojson">maps/ne_110m_land.geojson</file>
+    </qresource>
+    <qresource prefix="/data">
+        <file alias="ale2g_catalog.txt">data/ale2g_catalog.txt</file>
+    </qresource>
 </RCC>

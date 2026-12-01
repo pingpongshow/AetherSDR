@@ -93,6 +93,7 @@ private:
     // Nothing is persisted — selecting Two Tone is a transient one-shot
     // and the radio reverts to single_tone on its own across power cycles.
     void showTuneContextMenu(const QPoint& pos);
+    void syncPermissions();
 
     TransmitModel* m_model{nullptr};
     RadioModel*       m_radioModel{nullptr};

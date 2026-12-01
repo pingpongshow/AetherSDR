@@ -77,6 +77,7 @@ Q_LOGGING_CATEGORY(lcHl2,        "aether.hl2",         QtInfoMsg)
 // keeps exactly the default it already had. applyFilterRules() is what turns
 // it off; the registry row below is what lets the Support dialog turn it back on.
 Q_LOGGING_CATEGORY(lcHl2Tx,      "aether.hl2.tx")
+Q_LOGGING_CATEGORY(lcSettings,   "aether.settings",    QtWarningMsg)
 
 LogManager::LogManager()
 {
@@ -104,6 +105,7 @@ LogManager::LogManager()
         {"aether.kat500", "KAT500 Tuner", "Independent tuner connection, confirmed readbacks, configuration and maintenance diagnostics"},
         {"aether.peripheral.auth", "Peripheral Authorization", "Credential store availability and save failures; code values are never logged"},
         {"aether.gui",        "GUI",          "Window, applets, dialogs"},
+        {"aether.logbook",    "Logbook",      "Fork logbook, contest engine and online log uploads"},
         {"aether.dxcluster",  "DX Cluster",   "DX cluster telnet connection and spot parsing"},
         {"aether.mqtt",       "MQTT",         "MQTT telemetry client connection and messages"},
         {"aether.rbn",        "RBN",          "Reverse Beacon Network connection and spots"},

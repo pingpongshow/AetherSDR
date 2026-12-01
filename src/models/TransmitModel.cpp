@@ -52,6 +52,11 @@ void TransmitModel::resetState()
     // The next radio may not report a lifecycle at all.
     m_apdLifecycle.reset();
     m_apdSamplers.clear();
+    m_txInhibit = false;
+    m_txAllowed = true;
+    m_txRfPowerChangesAllowed = true;
+    m_txFilterChangesAllowed = true;
+    m_monPanSb = 50;
     m_rfPower = 100;
     // 100 is a default again, not a reported value (#5518): clearing provenance
     // stops MQTT republishing a dead session's drive as live. No rfPowerChanged:
@@ -86,6 +91,7 @@ void TransmitModel::resetState()
     }
 
     emit apdStateChanged();
+    emit txPermissionsChanged();
     emit transmittingChanged(false);
     emit moxChanged(false);
     emit tuneChanged(false);
@@ -216,6 +222,11 @@ void TransmitModel::applyChanges(const TransmitDelta& d)
     phoneChanged |= assign(d.cwlEnabled, m_cwlEnabled);
     phoneChanged |= assign(d.monGainCw, m_monGainCw);
     phoneChanged |= assign(d.monPanCw, m_monPanCw);
+    // Fork: voice monitor pan and the radio's TX lockout flags.
+    micChanged |= assign(d.monPanSb, m_monPanSb);
+    bool permsChanged = assign(d.txInhibit, m_txInhibit);
+    permsChanged |= assign(d.txRfPowerChangesAllowed, m_txRfPowerChangesAllowed);
+    permsChanged |= assign(d.txFilterChangesAllowed, m_txFilterChangesAllowed);
 
     // ── Misc TX (max_power_level / tx_slice_mode emit inline, like the old code) ──
     if (assign(d.maxPowerLevel, m_maxPowerLevel)) { changed = true; emit maxPowerLevelChanged(m_maxPowerLevel); }
@@ -251,6 +262,7 @@ void TransmitModel::applyChanges(const TransmitDelta& d)
     if (tuneChanged_) emit tuneChanged(m_tune);
     if (micChanged) emit micStateChanged();
     if (phoneChanged) emit phoneStateChanged();
+    if (permsChanged) emit txPermissionsChanged();
     if (filterCutoffChanged) emit txFilterCutoffChanged(m_txFilterLow, m_txFilterHigh);
     if (d.cwPitch) emit cwPitchReported(m_cwPitch);
     if (cwPitchChanged_) emit cwPitchChanged(m_cwPitch);
@@ -1391,6 +1403,45 @@ void TransmitModel::setMonGainCw(int gain)
         if (!current()) { return; }
     }
     emit controlRequested({field, gain});
+}
+
+// Fork: voice (SSB) monitor pan. FlexLib Radio.TXSBMonitorPan; the radio
+// echoes mon_pan_sb in transmit status (FLEX-6700 fw 4.1.5).
+void TransmitModel::setMonPanSb(int pan)
+{
+    if (refuseControlOffThread()) { return; }
+    const auto field = TransmitControlRequest::Field::SbMonitorPan;
+    const auto current = captureControlIntent(field);
+    pan = qBound(0, pan, 100);
+    if (m_monPanSb != pan) {
+        m_monPanSb = pan;
+        emit micStateChanged();
+        if (!current()) { return; }
+    }
+    emit controlRequested({field, pan});
+}
+
+// Fork: FlexLib Radio.TXInhibit. The radio reports inhibit= in transmit
+// status and stays authoritative; the local write is only so the toggle
+// reflects the request at once.
+void TransmitModel::setTxInhibit(bool on)
+{
+    if (refuseControlOffThread()) { return; }
+    const auto field = TransmitControlRequest::Field::TxInhibit;
+    const auto current = captureControlIntent(field);
+    if (m_txInhibit != on) {
+        m_txInhibit = on;
+        emit txPermissionsChanged();
+        if (!current()) { return; }
+    }
+    emit controlRequested({field, on});
+}
+
+void TransmitModel::applyTxAllowed(bool allowed)
+{
+    if (m_txAllowed == allowed) { return; }
+    m_txAllowed = allowed;
+    emit txPermissionsChanged();
 }
 
 void TransmitModel::setMonPanCw(int pan)

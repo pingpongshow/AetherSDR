@@ -27,6 +27,7 @@
 #include "VfoWidget.h"
 #include "DaxIqApplet.h"
 #include "MainWindowHelpers.h"
+#include "mainwindow/DaxController.h"   // Fork: device-mapped DAX
 #include "PanadapterApplet.h"
 #include "PanadapterStack.h"
 #include "RttyDecodeSettings.h"
@@ -431,6 +432,11 @@ void MainWindow::activateRADE(int sliceId)
 
     auto* s = m_radioModel.slice(sliceId);
     if (!s) return;
+
+    // ── Fork: G1 — one digital voice engine at a time: a running codec2
+    // FreeDV mode (DigitalVoiceController) gives up the slice / TX path first.
+    forkStopCodec2DigitalVoice();
+    // ── end Fork: G1 ──
 
     // RADE receives DAX channel audio (PanadapterStream::daxPcmReady), and only
     // a Flex backend has a PanadapterStream. Decline before anything below
@@ -1267,15 +1273,15 @@ bool MainWindow::startDax()
     }
 
 #ifdef Q_OS_MACOS
-    // Only start if the macOS HAL driver bundle is installed.
-    if (!macDaxDriverInstalled()) {
-        qWarning() << "MainWindow: DAX HAL plugin not installed";
-        QMessageBox::warning(this, "DAX Audio Driver Missing",
-            "The AetherSDR DAX audio driver is not installed on this Mac.\n\n"
-            "Install the DAX Virtual Audio Driver from the AetherSDR DMG package, "
-            "then enable DAX again.");
+    // ── Fork: device-mapped DAX backend + bundled driver install ──
+    // Replaces the plain "HAL driver installed?" check: the device-mapped
+    // backend (virtual cables) needs no driver but needs a device mapping, and
+    // the native backend offers to install/update the bundled driver instead
+    // of only reporting it missing. See DaxController::prepareStart().
+    if (!daxController()->prepareStart()) {
         return false;
     }
+    // ── end Fork ──
 #endif
 
     m_daxBridge = new DaxBridge(this);
@@ -1284,13 +1290,24 @@ bool MainWindow::startDax()
     // runs on the 3 s post-connect timer, well after the radio reported it.
     if (!m_daxBridge->open(m_radioModel.maxSlices(), nativeReceive)) {
         qWarning() << "MainWindow: failed to open DAX audio bridge";
+#ifdef Q_OS_MACOS
+        // ── Fork: device-mapped DAX reports which device failed ──
+        QMessageBox::warning(this, "DAX Audio Bridge Error", daxController()->openFailureText());
+#else
         QMessageBox::warning(this, "DAX Audio Bridge Error",
             "AetherSDR could not open the DAX audio bridge.\n\n"
             "If the DAX driver was just installed, quit and relaunch AetherSDR and try again.");
+#endif
         delete m_daxBridge;
         m_daxBridge = nullptr;
         return false;
     }
+#ifdef Q_OS_MACOS
+    // ── Fork: device-mapped DAX partial open (some mapped devices missing) ──
+    if (!m_daxBridge->lastError().isEmpty()) {
+        statusBar()->showMessage(m_daxBridge->lastError(), 8000);
+    }
+#endif
 
     // Stream status registration now lives in ONE place —
     // RadioModel::handleDaxRxStreamRegistry (#3305) — instead of per-consumer
@@ -1427,6 +1444,16 @@ bool MainWindow::startDax()
     // mode overrides this to the low-latency route via setRadeMode()
     // when the user enters RADE — see AudioEngine::setRadeMode().
     m_audio->setDaxTxUseRadioRoute(true);
+    // ── Fork: restore DAX TX mode on DAX (re)start (fork commit b7466f2) ──
+    // stopDax() clears AudioEngine's DAX TX mode and updateDaxTxMode() only
+    // runs on a TX slice / mode change, so after any DAX restart (enable
+    // toggle, backend or device-mapping change, driver install) the
+    // txAudioReady handler above silently dropped every bridge sample: the
+    // radio keyed in DIGU with no modulation until the operator changed mode
+    // and back. Re-derive it from the current TX slice. Local feed gate only:
+    // the radio-side `transmit dax` flag is still left to updateDaxTxMode().
+    m_audio->setDaxTxMode(daxController()->txSliceUsesDax());
+    // ── end Fork ──
     m_radioModel.ensureDaxTxStream(DaxTxRequestReason::HostedDaxBridge);
     m_daxMicOverrideRevision = m_radioModel.transmitModel().micSelectionIntentRevision() + 1;
     m_radioModel.transmitModel().setMicSelection(QStringLiteral("PC"));
