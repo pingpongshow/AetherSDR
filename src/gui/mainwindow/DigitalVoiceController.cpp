@@ -165,6 +165,13 @@ void DigitalVoiceController::syncTransmitDax(bool dvOwnsTx)
 
 void DigitalVoiceController::setVfoIndicator(int sliceId, bool active)
 {
+    // VfoWidget only has the digital-voice indicator when RADE or codec2 is
+    // built in (VfoWidget.h). Builds with neither (the system-libs canary:
+    // ENABLE_RADE=OFF, no libcodec2-dev) have nothing to update.
+#if !defined(HAVE_RADE) && !defined(HAVE_DIGITAL_VOICE)
+    Q_UNUSED(sliceId);
+    Q_UNUSED(active);
+#else
     if (!m_mw.m_panStack) {
         return;
     }
@@ -182,6 +189,7 @@ void DigitalVoiceController::setVfoIndicator(int sliceId, bool active)
             vfo->setRadeActive(false);
         }
     }
+#endif
 }
 
 void DigitalVoiceController::activateCodec2(int sliceId, DigitalVoiceMode mode)
@@ -381,33 +389,49 @@ void DigitalVoiceController::activateCodec2(int sliceId, DigitalVoiceMode mode)
         return sw ? sw->vfoWidget(m_dvSliceId) : nullptr;
     };
     connect(m_dvEngine, &DigitalVoiceEngine::syncChanged, this, [this, vfoForDv](bool synced) {
+#if defined(HAVE_RADE) || defined(HAVE_DIGITAL_VOICE)
         if (VfoWidget* vfo = vfoForDv()) {
             vfo->setRadeSynced(synced);
         }
+#else
+        Q_UNUSED(vfoForDv);
+#endif
         if (m_dvDialog) {
             m_dvDialog->setSynced(synced);
         }
     });
     connect(m_dvEngine, &DigitalVoiceEngine::snrChanged, this, [this, vfoForDv](float snr) {
+#if defined(HAVE_RADE) || defined(HAVE_DIGITAL_VOICE)
         if (VfoWidget* vfo = vfoForDv()) {
             vfo->setRadeSnr(snr);
         }
+#else
+        Q_UNUSED(vfoForDv);
+#endif
         if (m_dvDialog) {
             m_dvDialog->setSnr(snr);
         }
     });
     connect(m_dvEngine, &DigitalVoiceEngine::freqOffsetChanged, this, [this, vfoForDv](float hz) {
+#if defined(HAVE_RADE) || defined(HAVE_DIGITAL_VOICE)
         if (VfoWidget* vfo = vfoForDv()) {
             vfo->setRadeFreqOffset(hz);
         }
+#else
+        Q_UNUSED(vfoForDv);
+#endif
         if (m_dvDialog) {
             m_dvDialog->setFreqOffset(hz);
         }
     });
     connect(m_dvEngine, &DigitalVoiceEngine::textReceived, this, [this, vfoForDv](const QString& text) {
+#if defined(HAVE_RADE) || defined(HAVE_DIGITAL_VOICE)
         if (VfoWidget* vfo = vfoForDv()) {
             vfo->setRadeCallsign(text.trimmed().toUpper());
         }
+#else
+        Q_UNUSED(vfoForDv);
+#endif
         if (m_dvDialog) {
             m_dvDialog->setReceivedText(text);
         }
