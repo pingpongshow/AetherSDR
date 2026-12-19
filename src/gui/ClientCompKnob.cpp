@@ -198,6 +198,18 @@ ClientCompKnob::ClientCompKnob(QWidget* parent) : QWidget(parent)
     });
 }
 
+ClientCompKnob::~ClientCompKnob()
+{
+    // QWidget's destructor deletes m_valueEdit after this one has run. If the
+    // editor has focus, deleting it sends focusOut -> editingFinished, and the
+    // lambda above would call commitValueEdit() on a knob that is no longer a
+    // ClientCompKnob (UBSan: "member call ... object is of type 'QWidget'").
+    // Cut the editor's connections to us while we are still whole.
+    if (m_valueEdit) {
+        m_valueEdit->disconnect(this);
+    }
+}
+
 void ClientCompKnob::setLabel(const QString& text)
 {
     m_label = text;

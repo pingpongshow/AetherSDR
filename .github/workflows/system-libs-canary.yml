@@ -56,7 +56,17 @@ permissions:
 jobs:
   check-system-libs-linux:
     runs-on: ubuntu-latest
-    container: debian:sid
+    # The full tree (app + every test executable) plus ccache outgrows the
+    # hosted runner's free disk: runs #18 and #19 died at 95% with "No space
+    # left on device" in the linker. Same fix as ci.yml: mount host toolchains
+    # this container never uses so the first step can delete them.
+    container:
+      image: debian:sid
+      volumes:
+        - /usr/local/lib/android:/host-unused/android
+        - /usr/share/dotnet:/host-unused/dotnet
+        - /opt/ghc:/host-unused/ghc
+        - /opt/hostedtoolcache/CodeQL:/host-unused/codeql
 
     env:
       CCACHE_DIR: /ccache
@@ -81,6 +91,12 @@ jobs:
       CCACHE_COMPILERCHECK: content
 
     steps:
+      - name: Free runner disk
+        run: |
+          df -h /__w
+          find /host-unused -mindepth 2 -maxdepth 2 -exec rm -rf {} +
+          df -h /__w
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
