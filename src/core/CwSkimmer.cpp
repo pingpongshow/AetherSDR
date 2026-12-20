@@ -830,8 +830,11 @@ std::vector<CwSkimmerChannelInfo> CwSkimmerEngine::channels() const
         info.freqHz = m_centerHz + ch->offsetHz();
         info.snrDb = ch->snrDb;
         info.wpm = ch->wpm();
-        info.text = ch->text;
-        info.lastCall = ch->lastCall;
+        // Deep copies: this snapshot crosses to the GUI thread while
+        // drainChannels() keeps appending to ch->text in place. A shared
+        // buffer would let that append race the GUI's release of its copy.
+        info.text = QString(ch->text.constData(), ch->text.size());
+        info.lastCall = QString(ch->lastCall.constData(), ch->lastCall.size());
         out.push_back(info);
     }
     std::sort(out.begin(), out.end(), [](const CwSkimmerChannelInfo& a, const CwSkimmerChannelInfo& b) {

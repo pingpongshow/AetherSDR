@@ -31,7 +31,6 @@
 #include <QtTest/qtestspontaneevent.h>
 #include <QTimer>
 #include <QThread>
-#include <QSignalSpy>
 #include <atomic>
 #include <cstdio>
 #include <functional>
@@ -306,13 +305,15 @@ void workerOwnedManagerCancelsOnItsThread()
     registerParams(manager);
     manager.moveToThread(&worker);
     worker.start();
-    // Recorded before the spy sees the signal: the spy's wait() can wake this
-    // thread as soon as it records the emission.
+    // learnCancelled fires on the worker. Count it with atomics, not a
+    // QSignalSpy: reading a spy's list from this thread while the worker
+    // appends to it is itself a data race.
     std::atomic<QThread*> cancellationThread{nullptr};
+    std::atomic<int> cancelledCount{0};
     QObject::connect(&manager, &MidiControlManager::learnCancelled, &manager, [&] {
         cancellationThread.store(QThread::currentThread());
+        cancelledCount.fetch_add(1);
     }, Qt::DirectConnection);
-    QSignalSpy cancelled(&manager, &MidiControlManager::learnCancelled);
     QMetaObject::invokeMethod(&manager, [&] {
         manager.startLearn(QStringLiteral("rx.afGain"));
     }, Qt::BlockingQueuedConnection);
@@ -321,10 +322,8 @@ void workerOwnedManagerCancelsOnItsThread()
         dialog.show();
         QTest::qWaitForWindowExposed(&dialog);
         dialog.hide();
-        if (cancelled.isEmpty()) {
-            cancelled.wait(1000);
-        }
-        check(cancelled.count() == 1 && cancellationThread.load() == &worker,
+        QTest::qWaitFor([&] { return cancelledCount.load() > 0; }, 1000);
+        check(cancelledCount.load() == 1 && cancellationThread.load() == &worker,
               "closing dispatches Learn cancellation on the manager's owning thread");
     }
     QThread* guiThread = QThread::currentThread();
